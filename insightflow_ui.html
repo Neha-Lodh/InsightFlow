@@ -1921,6 +1921,272 @@
             { const prevFO = fillOther; fillOther = function () { prevFO(); pgRender() } }
         })();
     </script>
+    <!-- ===================================================================
+     INSIGHTFLOW AI-POWERED QUESTIONS (browser part)
+     1) Add ai_routes.py next to server.py and add the two lines shown in the instructions to server.py.
+     2) Set the ANTHROPIC_API_KEY environment variable on the server.
+     3) Paste this whole block into insightflow_ui.html, right BEFORE the closing </body> tag.
+     If the AI is not set up, nothing changes: the built-in engine answers every question as before.
+     =================================================================== -->
+    <script>
+        (function () {
+            /* ===== AI-POWERED QUESTIONS: AI plans harder questions, a safe local engine runs the plan, the built-in engine is the fallback ===== */
+            const AI = { enabled: false, mode: 'auto', q: Promise.resolve() };
+            try { const m = localStorage.getItem('if_ai_mode'); if (['auto', 'ai', 'rules'].includes(m)) AI.mode = m } catch (e) { }
+            const SPLIT = /[?.]\s+|\s+and\s+(?=(?:show|which|what|how|find|compare|give|list|tell|who|is|are|create|generate|plot|draw)\b)/i;
+            const aiPost = (url, body) => { const ac = new AbortController(), t = setTimeout(() => ac.abort(), 45000); return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'AI request failed'); return j }).finally(() => clearTimeout(t)) };
+            function aiStatus() { return fetch('/api/ai/status').then(r => r.ok ? r.json() : { enabled: false }).catch(() => ({ enabled: false })).then(j => { AI.enabled = !!j.enabled; aiBar() }) }
+            function aiBar() {
+                const st = document.getElementById('aiSt'), sl = document.querySelector('[data-aimode]'); if (!st) return;
+                st.className = 'badge ' + (AI.enabled ? 'ok' : 'pr'); st.textContent = AI.enabled ? '🤖 AI ready' : '⚪ AI off (built-in engine in use)'; if (sl) sl.value = AI.mode
+            }
+            /* what the AI is allowed to see: column names, roles, a few example values and summary numbers. Never raw rows. */
+            function aiProfile() {
+                const rs = R(), cs = D.cols.slice(0, 60).map(c => {
+                    const role = D.T[c], o = { name: c, role };
+                    if (role == 'numeric') { const v = vals(rs, c); if (v.length) { o.min = mn1(v); o.max = mx1(v); o.mean = +avg(v).toFixed(2) } }
+                    else if (role == 'date') { const v = rs.map(r => r[c]).filter(x => x != null); if (v.length) { o.from = new Date(mn1(v)).toISOString().slice(0, 10); o.to = new Date(mx1(v)).toISOString().slice(0, 10) } }
+                    else if (role == 'categorical') { const m = new Map(); rs.forEach(r => { const x = r[c]; if (x != null) m.set(x, (m.get(x) || 0) + 1) }); o.distinct = m.size; o.top = [...m].sort((a, b) => b[1] - a[1]).slice(0, 12).map(x => String(x[0]).slice(0, 40)) }
+                    return o
+                }); return { dataset: D.name, rows: rs.length, columns: cs }
+            }
+            /* which questions go to the AI in Auto mode */
+            function aiHard(q) {
+                const s = q.toLowerCase(), N = cols('numeric'), C = cols('categorical'), Dt = cols('date');
+                if (/\b(19|20)\d\d\b|\bq[1-4]\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/.test(s)) return true;
+                if (/\b(only|excluding|exclude|except|without|where|above|below|over|under|greater|less than|more than|at least|at most|between)\b/.test(s)) return true;
+                if (/\b(vs|versus|compared|growth|grew|change|changed|increase|decrease|decline|drop|dropped|rise|rate|ratio|margin|percentage|percent|per\s+\w+|contribut|difference|gap)\b|%/.test(s)) return true;
+                if (/\b(why|reason|cause|driver|explain|recommend|should|insight|improve|predict|what if)\b/.test(s)) return true;
+                if (/\bby\s+\S+\s+(and|&)\s+\S+/.test(s) || /\bby\s+\S+\s*,\s*\S+/.test(s)) return true;
+                if (s.split(/\s+/).length > 14) return true;
+                if (!match(s, N) && !match(s, C) && !match(s, Dt)) return true;
+                return false
+            }
+            /* ---- the safe engine: runs a validated plan with a fixed set of operations, never code ---- */
+            const aiCol = n => { if (n == null) return null; const s = String(n).trim().toLowerCase(); return D.cols.find(c => c == n) || D.cols.find(c => c.toLowerCase() == s) || null };
+            const aiRange = v => { v = String(v).trim(); let m; if (m = v.match(/^(\d{4})$/)) return [Date.UTC(+m[1], 0, 1), Date.UTC(+m[1] + 1, 0, 1) - 1]; if (m = v.match(/^(\d{4})-Q([1-4])$/i)) return [Date.UTC(+m[1], (+m[2] - 1) * 3, 1), Date.UTC(+m[1], +m[2] * 3, 1) - 1]; if (m = v.match(/^(\d{4})-(\d{1,2})$/)) return [Date.UTC(+m[1], +m[2] - 1, 1), Date.UTC(+m[1], +m[2], 1) - 1]; if (m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)) return [Date.UTC(+m[1], +m[2] - 1, +m[3]), Date.UTC(+m[1], +m[2] - 1, +m[3] + 1) - 1]; return null };
+            const aiBucket = (t, g) => { const d = new Date(t), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, p = n => String(n).padStart(2, '0'); if (g == 'Y') return '' + y; if (g == 'Q') return y + '-Q' + Math.ceil(m / 3); if (g == 'D') return y + '-' + p(m) + '-' + p(d.getUTCDate()); if (g == 'W') { const s = new Date(Date.UTC(y, m - 1, d.getUTCDate() - (d.getUTCDay() + 6) % 7)); return s.getUTCFullYear() + '-' + p(s.getUTCMonth() + 1) + '-' + p(s.getUTCDate()) } return y + '-' + p(m) };
+            const OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'between'], AGS = ['sum', 'mean', 'median', 'min', 'max', 'count'];
+            function aiPred(f) {
+                const c = f.col, role = D.T[c], op = f.op, v = f.value, L = s => String(s).toLowerCase();
+                if (role == 'date') { const a = aiRange(Array.isArray(v) ? v[0] : v), b = Array.isArray(v) && v[1] != null ? aiRange(v[1]) : a; if (!a || !b) throw new Error('bad date filter'); return r => { const t = r[c]; if (t == null) return false; switch (op) { case 'eq': return t >= a[0] && t <= a[1]; case 'ne': return !(t >= a[0] && t <= a[1]); case 'gte': return t >= a[0]; case 'gt': return t > a[1]; case 'lte': return t <= a[1]; case 'lt': return t < a[0]; case 'between': return t >= a[0] && t <= b[1]; default: throw new Error('bad date operator') } } }
+                if (role == 'numeric') { const arr = Array.isArray(v) ? v.map(Number) : [+v]; if (arr.some(isNaN)) throw new Error('bad number'); return r => { const x = r[c]; if (x == null || isNaN(x)) return false; switch (op) { case 'eq': return x == arr[0]; case 'ne': return x != arr[0]; case 'gt': return x > arr[0]; case 'gte': return x >= arr[0]; case 'lt': return x < arr[0]; case 'lte': return x <= arr[0]; case 'in': return arr.includes(+x); case 'between': return x >= arr[0] && x <= arr[1]; default: throw new Error('bad number operator') } } }
+                return r => { const x = r[c]; if (x == null) return false; switch (op) { case 'eq': return L(x) == L(v); case 'ne': return L(x) != L(v); case 'in': return (Array.isArray(v) ? v : [v]).map(L).includes(L(x)); case 'contains': return L(x).includes(L(v)); default: throw new Error('bad text operator') } }
+            }
+            function aiValidate(p) {
+                if (!p || typeof p != 'object') throw new Error('empty plan');
+                if (p.op == 'cannot') return { op: 'cannot', reason: String(p.reason || 'This dataset cannot answer that.').slice(0, 300) };
+                if (p.op == 'correlation') { const a = aiCol(p.pair && p.pair[0]), b = aiCol(p.pair && p.pair[1]); if (!a || !b || a == b || D.T[a] != 'numeric' || D.T[b] != 'numeric') throw new Error('bad correlation pair'); return { op: 'correlation', pair: [a, b], title: String(p.title || '') } }
+                if (p.op != 'query') throw new Error('unknown operation');
+                const metric = p.metric == null ? null : aiCol(p.metric), metric2 = p.metric2 == null ? null : aiCol(p.metric2);
+                if (p.metric != null && (!metric || D.T[metric] != 'numeric')) throw new Error('unknown measure'); if (p.metric2 != null && (!metric2 || D.T[metric2] != 'numeric')) throw new Error('unknown second measure');
+                let agg = AGS.includes(p.agg) ? p.agg : 'sum'; if (!metric) agg = 'count'; if (metric2 && agg == 'count') agg = 'sum';
+                const gb = (Array.isArray(p.group_by) ? p.group_by : []).slice(0, 2).map(aiCol); if (gb.some(c => !c || D.T[c] == 'date')) throw new Error('unknown group column');
+                const time = p.time == null ? null : aiCol(p.time); if (p.time != null && (!time || D.T[time] != 'date')) throw new Error('unknown date column');
+                const grain = ['D', 'W', 'M', 'Q', 'Y'].includes(p.grain) ? p.grain : 'M';
+                const filters = (Array.isArray(p.filters) ? p.filters : []).slice(0, 6).map(f => { const col = aiCol(f && f.col); if (!col || !OPS.includes(f.op) || f.value === undefined) throw new Error('bad filter'); const x = { col, op: f.op, value: f.value }; aiPred(x); return x });
+                const mode = ['values', 'share', 'pct_change'].includes(p.mode) ? p.mode : 'values', sort = { by: p.sort && p.sort.by == 'label' ? 'label' : 'value', desc: !(p.sort && p.sort.desc === false) };
+                const limit = Math.max(1, Math.min(50, Math.round(+p.limit) || (time ? 120 : 10))), chart = ['bar', 'hbar', 'line', 'area', 'pie', 'donut', 'none'].includes(p.chart) ? p.chart : null;
+                return { op: 'query', metric, metric2, agg, group_by: gb, time, grain, filters, mode: mode == 'pct_change' && !time ? 'values' : mode, sort, limit, chart, title: String(p.title || '').slice(0, 120) }
+            }
+            function aiExec(P) {
+                let rows = R(); P.filters.forEach(f => { const pr = aiPred(f); rows = rows.filter(pr) }); if (!rows.length) return { empty: true, rows: [] };
+                const G = new Map(), ag = (a, n, k) => k == 'count' ? (P.metric ? a.length : n) : !a.length ? null : k == 'sum' ? a.reduce((s, x) => s + x, 0) : k == 'mean' ? avg(a) : k == 'median' ? qt(a, .5) : k == 'min' ? mn1(a) : mx1(a);
+                rows.forEach(r => { if (P.time && r[P.time] == null) return; const k = [P.time ? aiBucket(r[P.time], P.grain) : null, ...P.group_by.map(c => r[c] == null || r[c] === '' ? '(blank)' : String(r[c]))].filter(x => x != null).join(' · '); let g = G.get(k); if (!g) { g = { a: [], b: [], n: 0 }; G.set(k, g) } g.n++; if (P.metric) { const v = r[P.metric]; if (v != null && !isNaN(v)) g.a.push(+v) } if (P.metric2) { const v = r[P.metric2]; if (v != null && !isNaN(v)) g.b.push(+v) } });
+                let out = [...G].map(([k, g]) => { const x = ag(g.a, g.n, P.agg), y = P.metric2 ? ag(g.b, g.n, P.agg) : 1; return [k, P.metric2 ? (y ? x / y : null) : x] }).filter(x => x[1] != null && isFinite(x[1]));
+                if (!out.length) return { empty: true, rows: [] };
+                if (P.time) out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); else out.sort((a, b) => P.sort.by == 'label' ? (a[0] < b[0] ? -1 : 1) * (P.sort.desc ? -1 : 1) : (P.sort.desc ? b[1] - a[1] : a[1] - b[1]));
+                let unit = P.metric2 ? 'a ratio' : 'plain numbers';
+                if (P.mode == 'share') { const t = out.reduce((s, x) => s + Math.max(x[1], 0), 0) || 1; out = out.map(x => [x[0], x[1] / t * 100]); unit = 'percent of the total' }
+                else if (P.mode == 'pct_change') { out = out.map((x, i) => i && out[i - 1][1] ? [x[0], (x[1] - out[i - 1][1]) / Math.abs(out[i - 1][1]) * 100] : null).filter(Boolean); unit = 'percent change versus the previous period'; if (!out.length) return { empty: true, rows: [] } }
+                out = out.slice(0, P.limit); return { rows: out, unit, pct: P.mode != 'values' }
+            }
+            const aiFmt = (v, res, P) => res.pct ? v.toFixed(1) + '%' : (P.metric2 ? (Math.abs(v) < 10 ? v.toFixed(3) : fmt(v)) : fmt(v));
+            function aiHow(P) {
+                const ag = { sum: 'total', mean: 'average', median: 'median', min: 'minimum', max: 'maximum', count: 'count' }[P.agg];
+                return `Measure: ${P.metric ? ag + ' of ' + P.metric : 'number of rows'}${P.metric2 ? ' ÷ ' + P.metric2 : ''} · Group by: ${[P.time ? P.time + ' (' + P.grain + ')' : '', ...P.group_by].filter(Boolean).join(', ') || '-'} · Filters: ${P.filters.map(f => `${f.col} ${f.op} ${JSON.stringify(f.value)}`).join('; ') || 'none'} · Result: ${P.mode == 'share' ? 'share of total' : P.mode == 'pct_change' ? '% change vs previous period' : 'values'}`
+            }
+            function aiTemplate(P, res) {
+                const r = res.rows, f = v => aiFmt(v, res, P), nm = P.metric ? (P.metric2 ? P.metric + ' / ' + P.metric2 : P.metric) : 'records';
+                if (res.empty) return 'No rows match those conditions, so there is nothing to calculate.';
+                if (!P.time && !P.group_by.length) return `The ${{ sum: 'total', mean: 'average', median: 'median', min: 'minimum', max: 'maximum', count: 'number of' }[P.agg]} ${nm} is ${f(r[0][1])}${P.filters.length ? ' for the selected conditions' : ''}.`;
+                const hi = r.reduce((a, b) => b[1] > a[1] ? b : a), lo = r.reduce((a, b) => b[1] < a[1] ? b : a);
+                return P.time ? `${nm} peaked in ${hi[0]} (${f(hi[1])}) and was lowest in ${lo[0]} (${f(lo[1])}) across ${r.length} periods.` : `${hi[0]} is highest at ${f(hi[1])}; ${lo[0]} is lowest at ${f(lo[1])} (${r.length} groups shown).`
+            }
+            function aiChart(P, res) {
+                const r = res.rows; if (P.chart == 'none' || r.length < 1 || (r.length == 1 && !P.time && !P.group_by.length)) return '';
+                let t = P.chart || (P.time ? (r.length > 2 ? 'area' : 'bar') : P.mode == 'share' && r.length <= 8 ? 'donut' : 'bar'); if (['pie', 'donut'].includes(t) && r.some(x => x[1] < 0)) t = 'bar'; return chart(t, r)
+            }
+            /* ---- one question ---- */
+            function aiBubble(h) { say('a', h); return $('#chat').lastElementChild }
+            function aiRules(part, el, note) {
+                const p = plan(part), r = run(p); HIST.push({ q: part, ...r, p });
+                el.innerHTML = `${esc(r.text)}${r.svg ? `<div class="graph" style="background:#fff;margin-top:8px">${r.svg}</div>` : ''}<details><summary>How I understood this</summary>Operation: ${p.op} · Measure: ${p.m || '-'} · Group by: ${p.d || p.t || '-'} · Aggregation: ${p.agg}${note ? `<br><small>${esc(note)}</small>` : ''}</details>`
+            }
+            async function aiHandle(part) {
+                if (!D) return origAsk(part);
+                if (AI.mode == 'auto' && !aiHard(part)) return origAsk(part);
+                say('u', esc(part)); const el = aiBubble('<em>🤖 Thinking…</em>'); $('#chat').scrollTop = 1e6;
+                try {
+                    const pj = await aiPost('/api/ai/plan', { question: part, profile: aiProfile() }), P = aiValidate(pj.plan);
+                    if (P.op == 'cannot') { el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(P.reason)}`; HIST.push({ q: part, text: P.reason, p: { op: 'ai' } }); return }
+                    if (P.op == 'correlation') { const [a, b] = P.pair, rs = R(), r = pear(rs, a, b), txt = `${a} and ${b}: r = ${r.toFixed(2)} (${Math.abs(r) > .6 ? 'strong' : Math.abs(r) > .3 ? 'moderate' : 'weak'} ${r > 0 ? 'positive' : 'negative'} relationship). Correlation does not imply causation.`, svg = chart('scatter', rs.filter(x => x[a] != null && x[b] != null).slice(0, 500).map(x => [x[a], x[b]]), 620, 300, [a, b]); el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(txt)}<div class="graph" style="background:#fff;margin-top:8px">${svg}</div><details><summary>How I understood this</summary>Relationship between ${esc(a)} and ${esc(b)}</details>`; HIST.push({ q: part, text: txt, svg, p: { op: 'ai', m: a, d: b, agg: 'corr' } }); return }
+                    const res = aiExec(P); let txt = aiTemplate(P, res);
+                    if (!res.empty) { try { const an = await aiPost('/api/ai/answer', { question: part, how: aiHow(P), unit: res.unit, rows: res.rows.slice(0, 40).map(x => [x[0], +x[1].toFixed(4)]) }); if (an.answer) txt = an.answer } catch (e) { } }
+                    const svg = res.empty ? '' : aiChart(P, res);
+                    el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(txt)}${svg ? `<div class="graph" style="background:#fff;margin-top:8px">${svg}</div>` : ''}<details><summary>How I understood this</summary>${esc(aiHow(P))}${P.title ? `<br><small>${esc(P.title)}</small>` : ''}</details>`;
+                    HIST.push({ q: part, text: txt, svg, p: { op: 'ai', m: P.metric, d: P.group_by[0] || P.time, agg: P.agg } })
+                } catch (e) { aiRules(part, el, 'The AI could not answer this one (' + (e.message || 'error') + '), so the built-in engine answered instead.') }
+            }
+            /* ---- hook into the existing "ask" without changing it ---- */
+            const origAsk = ask;
+            ask = function (q) {
+                if (!AI.enabled || AI.mode == 'rules') return origAsk(q);
+                const parts = q.split(SPLIT).filter(x => x && x.trim());
+                AI.q = AI.q.then(async () => { for (const part of parts) await aiHandle(part.trim()); fillDash(); fillOther() }).catch(() => { })
+            };
+            /* ---- small control bar on the Ask a Question page ---- */
+            const bar = document.createElement('div'); bar.className = 'card'; bar.style.cssText = 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px';
+            bar.innerHTML = '<b>🤖 AI questions</b><span id="aiSt" class="badge pr">…</span><label style="display:flex;gap:8px;align-items:center">Mode<select data-aimode><option value="auto">Auto: AI for harder questions</option><option value="ai">Always use AI</option><option value="rules">Built-in engine only</option></select></label><small style="color:var(--mut)">Only column names and summary numbers are sent to the AI, never your raw rows.</small>';
+            $('#qf').insertAdjacentElement('beforebegin', bar);
+            document.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.aimode != null) { AI.mode = e.target.value; try { localStorage.setItem('if_ai_mode', AI.mode) } catch (x) { } } });
+            document.addEventListener('click', e => { if (e.target.closest('[data-go="query"]')) aiStatus() });
+            aiBar(); aiStatus();
+        })();
+    </script>
+    <!-- ===================================================================
+     INSIGHTFLOW AI-POWERED QUESTIONS (browser part)
+     1) Add ai_routes.py next to server.py and add the two lines shown in the instructions to server.py.
+     2) Set the ANTHROPIC_API_KEY environment variable on the server.
+     3) Paste this whole block into insightflow_ui.html, right BEFORE the closing </body> tag.
+     If the AI is not set up, nothing changes: the built-in engine answers every question as before.
+     =================================================================== -->
+    <script>
+        (function () {
+            /* ===== AI-POWERED QUESTIONS: AI plans harder questions, a safe local engine runs the plan, the built-in engine is the fallback ===== */
+            const AI = { enabled: false, narrate: true, mode: 'auto', q: Promise.resolve() };
+            try { const m = localStorage.getItem('if_ai_mode'); if (['auto', 'ai', 'rules'].includes(m)) AI.mode = m } catch (e) { }
+            const SPLIT = /[?.]\s+|\s+and\s+(?=(?:show|which|what|how|find|compare|give|list|tell|who|is|are|create|generate|plot|draw)\b)/i;
+            const aiPost = (url, body) => { const ac = new AbortController(), t = setTimeout(() => ac.abort(), 45000); return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'AI request failed'); return j }).finally(() => clearTimeout(t)) };
+            function aiStatus() { return fetch('/api/ai/status').then(r => r.ok ? r.json() : { enabled: false }).catch(() => ({ enabled: false })).then(j => { AI.enabled = !!j.enabled; AI.narrate = j.narrate !== false; aiBar() }) }
+            function aiBar() {
+                const st = document.getElementById('aiSt'), sl = document.querySelector('[data-aimode]'); if (!st) return;
+                st.className = 'badge ' + (AI.enabled ? 'ok' : 'pr'); st.textContent = AI.enabled ? '🤖 AI ready' : '⚪ AI off (built-in engine in use)'; if (sl) sl.value = AI.mode
+            }
+            /* what the AI is allowed to see: column names, roles, a few example values and summary numbers. Never raw rows. */
+            function aiProfile() {
+                const rs = R(), cs = D.cols.slice(0, 60).map(c => {
+                    const role = D.T[c], o = { name: c, role };
+                    if (role == 'numeric') { const v = vals(rs, c); if (v.length) { o.min = mn1(v); o.max = mx1(v); o.mean = +avg(v).toFixed(2) } }
+                    else if (role == 'date') { const v = rs.map(r => r[c]).filter(x => x != null); if (v.length) { o.from = new Date(mn1(v)).toISOString().slice(0, 10); o.to = new Date(mx1(v)).toISOString().slice(0, 10) } }
+                    else if (role == 'categorical') { const m = new Map(); rs.forEach(r => { const x = r[c]; if (x != null) m.set(x, (m.get(x) || 0) + 1) }); o.distinct = m.size; o.top = [...m].sort((a, b) => b[1] - a[1]).slice(0, 12).map(x => String(x[0]).slice(0, 40)) }
+                    return o
+                }); return { dataset: D.name, rows: rs.length, columns: cs }
+            }
+            /* which questions go to the AI in Auto mode */
+            function aiHard(q) {
+                const s = q.toLowerCase(), N = cols('numeric'), C = cols('categorical'), Dt = cols('date');
+                if (/\b(19|20)\d\d\b|\bq[1-4]\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/.test(s)) return true;
+                if (/\b(only|excluding|exclude|except|without|where|above|below|over|under|greater|less than|more than|at least|at most|between)\b/.test(s)) return true;
+                if (/\b(vs|versus|compared|growth|grew|change|changed|increase|decrease|decline|drop|dropped|rise|rate|ratio|margin|percentage|percent|per\s+\w+|contribut|difference|gap)\b|%/.test(s)) return true;
+                if (/\b(why|reason|cause|driver|explain|recommend|should|insight|improve|predict|what if)\b/.test(s)) return true;
+                if (/\bby\s+\S+\s+(and|&)\s+\S+/.test(s) || /\bby\s+\S+\s*,\s*\S+/.test(s)) return true;
+                if (s.split(/\s+/).length > 14) return true;
+                if (!match(s, N) && !match(s, C) && !match(s, Dt)) return true;
+                return false
+            }
+            /* ---- the safe engine: runs a validated plan with a fixed set of operations, never code ---- */
+            const aiCol = n => { if (n == null) return null; const s = String(n).trim().toLowerCase(); return D.cols.find(c => c == n) || D.cols.find(c => c.toLowerCase() == s) || null };
+            const aiRange = v => { v = String(v).trim(); let m; if (m = v.match(/^(\d{4})$/)) return [Date.UTC(+m[1], 0, 1), Date.UTC(+m[1] + 1, 0, 1) - 1]; if (m = v.match(/^(\d{4})-Q([1-4])$/i)) return [Date.UTC(+m[1], (+m[2] - 1) * 3, 1), Date.UTC(+m[1], +m[2] * 3, 1) - 1]; if (m = v.match(/^(\d{4})-(\d{1,2})$/)) return [Date.UTC(+m[1], +m[2] - 1, 1), Date.UTC(+m[1], +m[2], 1) - 1]; if (m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)) return [Date.UTC(+m[1], +m[2] - 1, +m[3]), Date.UTC(+m[1], +m[2] - 1, +m[3] + 1) - 1]; return null };
+            const aiBucket = (t, g) => { const d = new Date(t), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, p = n => String(n).padStart(2, '0'); if (g == 'Y') return '' + y; if (g == 'Q') return y + '-Q' + Math.ceil(m / 3); if (g == 'D') return y + '-' + p(m) + '-' + p(d.getUTCDate()); if (g == 'W') { const s = new Date(Date.UTC(y, m - 1, d.getUTCDate() - (d.getUTCDay() + 6) % 7)); return s.getUTCFullYear() + '-' + p(s.getUTCMonth() + 1) + '-' + p(s.getUTCDate()) } return y + '-' + p(m) };
+            const OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'between'], AGS = ['sum', 'mean', 'median', 'min', 'max', 'count'];
+            function aiPred(f) {
+                const c = f.col, role = D.T[c], op = f.op, v = f.value, L = s => String(s).toLowerCase();
+                if (role == 'date') { const a = aiRange(Array.isArray(v) ? v[0] : v), b = Array.isArray(v) && v[1] != null ? aiRange(v[1]) : a; if (!a || !b) throw new Error('bad date filter'); return r => { const t = r[c]; if (t == null) return false; switch (op) { case 'eq': return t >= a[0] && t <= a[1]; case 'ne': return !(t >= a[0] && t <= a[1]); case 'gte': return t >= a[0]; case 'gt': return t > a[1]; case 'lte': return t <= a[1]; case 'lt': return t < a[0]; case 'between': return t >= a[0] && t <= b[1]; default: throw new Error('bad date operator') } } }
+                if (role == 'numeric') { const arr = Array.isArray(v) ? v.map(Number) : [+v]; if (arr.some(isNaN)) throw new Error('bad number'); return r => { const x = r[c]; if (x == null || isNaN(x)) return false; switch (op) { case 'eq': return x == arr[0]; case 'ne': return x != arr[0]; case 'gt': return x > arr[0]; case 'gte': return x >= arr[0]; case 'lt': return x < arr[0]; case 'lte': return x <= arr[0]; case 'in': return arr.includes(+x); case 'between': return x >= arr[0] && x <= arr[1]; default: throw new Error('bad number operator') } } }
+                return r => { const x = r[c]; if (x == null) return false; switch (op) { case 'eq': return L(x) == L(v); case 'ne': return L(x) != L(v); case 'in': return (Array.isArray(v) ? v : [v]).map(L).includes(L(x)); case 'contains': return L(x).includes(L(v)); default: throw new Error('bad text operator') } }
+            }
+            function aiValidate(p) {
+                if (!p || typeof p != 'object') throw new Error('empty plan');
+                if (p.op == 'cannot') return { op: 'cannot', reason: String(p.reason || 'This dataset cannot answer that.').slice(0, 300) };
+                if (p.op == 'correlation') { const a = aiCol(p.pair && p.pair[0]), b = aiCol(p.pair && p.pair[1]); if (!a || !b || a == b || D.T[a] != 'numeric' || D.T[b] != 'numeric') throw new Error('bad correlation pair'); return { op: 'correlation', pair: [a, b], title: String(p.title || '') } }
+                if (p.op != 'query') throw new Error('unknown operation');
+                const metric = p.metric == null ? null : aiCol(p.metric), metric2 = p.metric2 == null ? null : aiCol(p.metric2);
+                if (p.metric != null && (!metric || D.T[metric] != 'numeric')) throw new Error('unknown measure'); if (p.metric2 != null && (!metric2 || D.T[metric2] != 'numeric')) throw new Error('unknown second measure');
+                let agg = AGS.includes(p.agg) ? p.agg : 'sum'; if (!metric) agg = 'count'; if (metric2 && agg == 'count') agg = 'sum';
+                const gb = (Array.isArray(p.group_by) ? p.group_by : []).slice(0, 2).map(aiCol); if (gb.some(c => !c || D.T[c] == 'date')) throw new Error('unknown group column');
+                const time = p.time == null ? null : aiCol(p.time); if (p.time != null && (!time || D.T[time] != 'date')) throw new Error('unknown date column');
+                const grain = ['D', 'W', 'M', 'Q', 'Y'].includes(p.grain) ? p.grain : 'M';
+                const filters = (Array.isArray(p.filters) ? p.filters : []).slice(0, 6).map(f => { const col = aiCol(f && f.col); if (!col || !OPS.includes(f.op) || f.value === undefined) throw new Error('bad filter'); const x = { col, op: f.op, value: f.value }; aiPred(x); return x });
+                const mode = ['values', 'share', 'pct_change'].includes(p.mode) ? p.mode : 'values', sort = { by: p.sort && p.sort.by == 'label' ? 'label' : 'value', desc: !(p.sort && p.sort.desc === false) };
+                const limit = Math.max(1, Math.min(50, Math.round(+p.limit) || (time ? 120 : 10))), chart = ['bar', 'hbar', 'line', 'area', 'pie', 'donut', 'none'].includes(p.chart) ? p.chart : null;
+                return { op: 'query', metric, metric2, agg, group_by: gb, time, grain, filters, mode: mode == 'pct_change' && !time ? 'values' : mode, sort, limit, chart, title: String(p.title || '').slice(0, 120) }
+            }
+            function aiExec(P) {
+                let rows = R(); P.filters.forEach(f => { const pr = aiPred(f); rows = rows.filter(pr) }); if (!rows.length) return { empty: true, rows: [] };
+                const G = new Map(), ag = (a, n, k) => k == 'count' ? (P.metric ? a.length : n) : !a.length ? null : k == 'sum' ? a.reduce((s, x) => s + x, 0) : k == 'mean' ? avg(a) : k == 'median' ? qt(a, .5) : k == 'min' ? mn1(a) : mx1(a);
+                rows.forEach(r => { if (P.time && r[P.time] == null) return; const k = [P.time ? aiBucket(r[P.time], P.grain) : null, ...P.group_by.map(c => r[c] == null || r[c] === '' ? '(blank)' : String(r[c]))].filter(x => x != null).join(' · '); let g = G.get(k); if (!g) { g = { a: [], b: [], n: 0 }; G.set(k, g) } g.n++; if (P.metric) { const v = r[P.metric]; if (v != null && !isNaN(v)) g.a.push(+v) } if (P.metric2) { const v = r[P.metric2]; if (v != null && !isNaN(v)) g.b.push(+v) } });
+                let out = [...G].map(([k, g]) => { const x = ag(g.a, g.n, P.agg), y = P.metric2 ? ag(g.b, g.n, P.agg) : 1; return [k, P.metric2 ? (y ? x / y : null) : x] }).filter(x => x[1] != null && isFinite(x[1]));
+                if (!out.length) return { empty: true, rows: [] };
+                if (P.time) out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); else out.sort((a, b) => P.sort.by == 'label' ? (a[0] < b[0] ? -1 : 1) * (P.sort.desc ? -1 : 1) : (P.sort.desc ? b[1] - a[1] : a[1] - b[1]));
+                let unit = P.metric2 ? 'a ratio' : 'plain numbers';
+                if (P.mode == 'share') { const t = out.reduce((s, x) => s + Math.max(x[1], 0), 0) || 1; out = out.map(x => [x[0], x[1] / t * 100]); unit = 'percent of the total' }
+                else if (P.mode == 'pct_change') { out = out.map((x, i) => i && out[i - 1][1] ? [x[0], (x[1] - out[i - 1][1]) / Math.abs(out[i - 1][1]) * 100] : null).filter(Boolean); unit = 'percent change versus the previous period'; if (!out.length) return { empty: true, rows: [] } }
+                out = out.slice(0, P.limit); return { rows: out, unit, pct: P.mode != 'values' }
+            }
+            const aiFmt = (v, res, P) => res.pct ? v.toFixed(1) + '%' : (P.metric2 ? (Math.abs(v) < 10 ? v.toFixed(3) : fmt(v)) : fmt(v));
+            function aiHow(P) {
+                const ag = { sum: 'total', mean: 'average', median: 'median', min: 'minimum', max: 'maximum', count: 'count' }[P.agg];
+                return `Measure: ${P.metric ? ag + ' of ' + P.metric : 'number of rows'}${P.metric2 ? ' ÷ ' + P.metric2 : ''} · Group by: ${[P.time ? P.time + ' (' + P.grain + ')' : '', ...P.group_by].filter(Boolean).join(', ') || '-'} · Filters: ${P.filters.map(f => `${f.col} ${f.op} ${JSON.stringify(f.value)}`).join('; ') || 'none'} · Result: ${P.mode == 'share' ? 'share of total' : P.mode == 'pct_change' ? '% change vs previous period' : 'values'}`
+            }
+            function aiTemplate(P, res) {
+                const r = res.rows, f = v => aiFmt(v, res, P), nm = P.metric ? (P.metric2 ? P.metric + ' / ' + P.metric2 : P.metric) : 'records';
+                if (res.empty) return 'No rows match those conditions, so there is nothing to calculate.';
+                if (!P.time && !P.group_by.length) return `The ${{ sum: 'total', mean: 'average', median: 'median', min: 'minimum', max: 'maximum', count: 'number of' }[P.agg]} ${nm} is ${f(r[0][1])}${P.filters.length ? ' for the selected conditions' : ''}.`;
+                const hi = r.reduce((a, b) => b[1] > a[1] ? b : a), lo = r.reduce((a, b) => b[1] < a[1] ? b : a);
+                return P.time ? `${nm} peaked in ${hi[0]} (${f(hi[1])}) and was lowest in ${lo[0]} (${f(lo[1])}) across ${r.length} periods.` : `${hi[0]} is highest at ${f(hi[1])}; ${lo[0]} is lowest at ${f(lo[1])} (${r.length} groups shown).`
+            }
+            function aiChart(P, res) {
+                const r = res.rows; if (P.chart == 'none' || r.length < 1 || (r.length == 1 && !P.time && !P.group_by.length)) return '';
+                let t = P.chart || (P.time ? (r.length > 2 ? 'area' : 'bar') : P.mode == 'share' && r.length <= 8 ? 'donut' : 'bar'); if (['pie', 'donut'].includes(t) && r.some(x => x[1] < 0)) t = 'bar'; return chart(t, r)
+            }
+            /* ---- one question ---- */
+            function aiBubble(h) { say('a', h); return $('#chat').lastElementChild }
+            function aiRules(part, el, note) {
+                const p = plan(part), r = run(p); HIST.push({ q: part, ...r, p });
+                el.innerHTML = `${esc(r.text)}${r.svg ? `<div class="graph" style="background:#fff;margin-top:8px">${r.svg}</div>` : ''}<details><summary>How I understood this</summary>Operation: ${p.op} · Measure: ${p.m || '-'} · Group by: ${p.d || p.t || '-'} · Aggregation: ${p.agg}${note ? `<br><small>${esc(note)}</small>` : ''}</details>`
+            }
+            async function aiHandle(part) {
+                if (!D) return origAsk(part);
+                if (AI.mode == 'auto' && !aiHard(part)) return origAsk(part);
+                say('u', esc(part)); const el = aiBubble('<em>🤖 Thinking…</em>'); $('#chat').scrollTop = 1e6;
+                try {
+                    const pj = await aiPost('/api/ai/plan', { question: part, profile: aiProfile() }), P = aiValidate(pj.plan);
+                    if (P.op == 'cannot') { el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(P.reason)}`; HIST.push({ q: part, text: P.reason, p: { op: 'ai' } }); return }
+                    if (P.op == 'correlation') { const [a, b] = P.pair, rs = R(), r = pear(rs, a, b), txt = `${a} and ${b}: r = ${r.toFixed(2)} (${Math.abs(r) > .6 ? 'strong' : Math.abs(r) > .3 ? 'moderate' : 'weak'} ${r > 0 ? 'positive' : 'negative'} relationship). Correlation does not imply causation.`, svg = chart('scatter', rs.filter(x => x[a] != null && x[b] != null).slice(0, 500).map(x => [x[a], x[b]]), 620, 300, [a, b]); el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(txt)}<div class="graph" style="background:#fff;margin-top:8px">${svg}</div><details><summary>How I understood this</summary>Relationship between ${esc(a)} and ${esc(b)}</details>`; HIST.push({ q: part, text: txt, svg, p: { op: 'ai', m: a, d: b, agg: 'corr' } }); return }
+                    const res = aiExec(P); let txt = aiTemplate(P, res);
+                    if (!res.empty && AI.narrate) { try { const an = await aiPost('/api/ai/answer', { question: part, how: aiHow(P), unit: res.unit, rows: res.rows.slice(0, 40).map(x => [x[0], +x[1].toFixed(4)]) }); if (an.answer) txt = an.answer } catch (e) { } }
+                    const svg = res.empty ? '' : aiChart(P, res);
+                    el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(txt)}${svg ? `<div class="graph" style="background:#fff;margin-top:8px">${svg}</div>` : ''}<details><summary>How I understood this</summary>${esc(aiHow(P))}${P.title ? `<br><small>${esc(P.title)}</small>` : ''}</details>`;
+                    HIST.push({ q: part, text: txt, svg, p: { op: 'ai', m: P.metric, d: P.group_by[0] || P.time, agg: P.agg } })
+                } catch (e) { aiRules(part, el, 'The AI could not answer this one (' + (e.message || 'error') + '), so the built-in engine answered instead.') }
+            }
+            /* ---- hook into the existing "ask" without changing it ---- */
+            const origAsk = ask;
+            ask = function (q) {
+                if (!AI.enabled || AI.mode == 'rules') return origAsk(q);
+                const parts = q.split(SPLIT).filter(x => x && x.trim());
+                AI.q = AI.q.then(async () => { for (const part of parts) await aiHandle(part.trim()); fillDash(); fillOther() }).catch(() => { })
+            };
+            /* ---- small control bar on the Ask a Question page ---- */
+            const bar = document.createElement('div'); bar.className = 'card'; bar.style.cssText = 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px';
+            bar.innerHTML = '<b>🤖 AI questions</b><span id="aiSt" class="badge pr">…</span><label style="display:flex;gap:8px;align-items:center">Mode<select data-aimode><option value="auto">Auto: AI for harder questions</option><option value="ai">Always use AI</option><option value="rules">Built-in engine only</option></select></label><small style="color:var(--mut)">Only column names and summary numbers are sent to the AI, never your raw rows.</small>';
+            $('#qf').insertAdjacentElement('beforebegin', bar);
+            document.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.aimode != null) { AI.mode = e.target.value; try { localStorage.setItem('if_ai_mode', AI.mode) } catch (x) { } } });
+            document.addEventListener('click', e => { if (e.target.closest('[data-go="query"]')) aiStatus() });
+            aiBar(); aiStatus();
+        })();
+    </script>
 </body>
 
 </html>

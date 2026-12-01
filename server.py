@@ -19,6 +19,8 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),        # used when "Remember me" is ticked
 )
 app.register_blueprint(auth.bp)
+import ai_routes  # AI-powered questions (needs the ANTHROPIC_API_KEY environment variable)
+app.register_blueprint(ai_routes.bp)
 
 @app.get("/assets/<path:name>")
 def assets(name):  # public: the login page needs the logo
@@ -53,3 +55,4 @@ if __name__ == "__main__":
     print("InsightFlow running at http://localhost:5000")
     # On your PC it listens only on this computer; on a host (PORT is set) it listens publicly.
     app.run(host="0.0.0.0" if os.environ.get("PORT") else "127.0.0.1", port=int(os.environ.get("PORT", 5000)), debug=False)
+    
