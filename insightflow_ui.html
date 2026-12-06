@@ -1867,6 +1867,508 @@
             { const prevFO = fillOther; fillOther = function () { prevFO(); fdRender() } }
         })();
     </script>
+
+    <!-- ===================================================================
+     INSIGHTFLOW "GENERATE POWERPOINT" ADD-ON
+     Paste this whole block into insightflow_ui.html, right BEFORE the closing </body> tag.
+     It adds a new "PowerPoint" page and changes nothing else. It is self-contained and works
+     with or without the other add-ons. The first time you click Generate it loads the free
+     PptxGenJS library from the internet (jsDelivr, with a cdnjs fallback).
+     =================================================================== -->
+    <script>
+        (function () {
+            const nb = document.createElement('button');
+            nb.dataset.go = 'pptgen'; nb.textContent = '📊 PowerPoint';
+            const rp = document.querySelector('#nav button[data-go="reports"]');
+            rp ? rp.after(nb) : document.getElementById('nav').appendChild(nb);
+            const sec = document.createElement('section');
+            sec.className = 'page'; sec.id = 'p-pptgen';
+            sec.innerHTML = '<h1>Generate PowerPoint</h1><p class="sub">Build an editable PowerPoint from your data. Pick a theme, preview every slide, choose what to include, and add your own touches before downloading.</p><div class="card pgset"><div class="pgsg"><label class="pgf">Theme<select data-pgtheme></select></label><label class="pgf">Deck title<input type="text" data-pgs="title" placeholder="Automatic"></label><label class="pgf">Subtitle<input type="text" data-pgs="sub" placeholder="Automatic"></label><label class="pgf">Presenter name<input type="text" data-pgs="author" placeholder="e.g. your name"></label><label class="pgf">Footer text<input type="text" data-pgs="footer" placeholder="InsightFlow · title"></label><label class="pgf">Focus measure<select data-pgs="metric"></select></label><label class="pgf">Break down by<select data-pgs="by"></select></label></div><div class="pgrow"><label><input type="checkbox" data-pgc="notes"> Speaker notes</label><label><input type="checkbox" data-pgc="nums"> Slide numbers</label><button class="btn" data-pg="gen">⬇ Generate PowerPoint</button><button class="pgbtn" data-pga="rand">🎲 Surprise me</button><button class="pgbtn" data-pga="addc">+ Add your own slide</button><button class="pgbtn" data-pga="reset">Reset options</button></div></div><div id="pgThemes"></div><div id="pgCC" class="card"></div><div id="pgCust"></div><div id="pg"></div>';
+            (document.getElementById('p-reports') || document.getElementById('p-query')).after(sec);
+
+            /* forecast helpers (copied so this add-on works on its own) */
+            const FC = { m: null, t: null, agg: 'sum' }, MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], FC_PHI = .9;
+            const fcLab = k => MONS[+k.slice(5, 7) - 1] + ' ' + k.slice(0, 4), fcShort = k => MONS[+k.slice(5, 7) - 1] + " '" + k.slice(2, 4);
+            const fcIdx = k => +k.slice(0, 4) * 12 + (+k.slice(5, 7) - 1), fcKey = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+            const fcDim = k => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).getUTCDate();
+
+            // rows -> one value per calendar month (gaps filled, incomplete first/last month detected)
+            function fcSeries(rs, dc, meas, agg) {
+                const M = new Map();
+                rs.forEach(r => {
+                    const t = r[dc]; if (t == null) return; let v = 1;
+                    if (meas) { v = r[meas]; if (v == null || v === '' || isNaN(v)) return; v = +v }
+                    const k = mo(t), d = new Date(t).getUTCDate(), e = M.get(k) || { s: 0, c: 0, a: 99, z: 0 };
+                    e.s += v; e.c++; e.a = Math.min(e.a, d); e.z = Math.max(e.z, d); M.set(k, e)
+                });
+                if (!M.size) return null;
+                const ix = [...M.keys()].map(fcIdx); let lo = Infinity, hi = -Infinity; ix.forEach(i => { if (i < lo) lo = i; if (i > hi) hi = i });
+                const keys = [], y = [], info = [];
+                for (let i = lo; i <= hi; i++) { const k = fcKey(i), e = M.get(k); keys.push(k); info.push(e || null); y.push(e ? (agg == 'mean' ? e.s / e.c : e.s) : null) }
+                for (let i = 0; i < y.length; i++) if (y[i] == null) { let p = i - 1, q = i + 1; while (y[q] == null) q++; y[i] = y[p] + (y[q] - y[p]) * (i - p) / (q - p) }
+                const notes = []; let a = 0, z = keys.length;
+                if (agg != 'mean' && z - a > 4) {   // totals and counts are misleading for a month that is only partly covered
+                    const L = info[z - 1], F = info[a];
+                    if (L && L.z / fcDim(keys[z - 1]) < .8) { notes.push(`${fcLab(keys[z - 1])} only has data up to day ${L.z}, so it is treated as incomplete and is forecast as a full month.`); z-- }
+                    if (F && z - a > 4 && (fcDim(keys[a]) - F.a + 1) / fcDim(keys[a]) < .8) { notes.push(`${fcLab(keys[a])} starts on day ${F.a}, so it was left out when fitting.`); a++ }
+                }
+                const filled = info.slice(a, z).filter(x => !x).length;
+                if (filled) notes.push(`${filled} month(s) without any rows were filled in by interpolation.`);
+                return { keys: keys.slice(a, z), y: y.slice(a, z), notes }
+            }
+
+            // ---- the candidate models ----
+            function fcOLS(y) { const n = y.length; let sx = 0, sy = 0, sxx = 0, sxy = 0; y.forEach((v, i) => { sx += i; sy += v; sxx += i * i; sxy += i * v }); const d = n * sxx - sx * sx || 1, b = (n * sxy - sx * sy) / d; return { a: (sy - b * sx) / n, b } }
+            const FC_MODELS = [
+                {
+                    name: 'Linear trend', min: 3, desc: 'a straight line fitted through all the months',
+                    fit: y => { const { a, b } = fcOLS(y); return { res: y.map((v, i) => v - (a + b * i)), f: h => Array.from({ length: h }, (_, i) => a + b * (y.length + i)) } }
+                },
+                {
+                    name: 'Damped trend (Holt)', min: 4, desc: 'follows the recent level and slope, with the slope flattening over time',
+                    fit: y => {
+                        let best = null;
+                        [.2, .4, .6, .8].forEach(al => [.1, .3, .5].forEach(be => {
+                            let l = y[0], b = y[1] - y[0], sse = 0; const res = [];
+                            for (let i = 1; i < y.length; i++) { const p = l + FC_PHI * b, e = y[i] - p; res.push(e); sse += e * e; const ln = al * y[i] + (1 - al) * p; b = be * (ln - l) + (1 - be) * FC_PHI * b; l = ln }
+                            if (!best || sse < best.sse) best = { l, b, sse, res }
+                        }));
+                        return { res: best.res, f: h => { let s = 0; return Array.from({ length: h }, (_, i) => { s += Math.pow(FC_PHI, i + 1); return best.l + s * best.b }) } }
+                    }
+                },
+                {
+                    name: 'Recent average', min: 3, desc: 'the average of the last 3 months, with no trend',
+                    fit: y => { const w = 3, m = avg(y.slice(-w)); return { res: y.slice(1).map((v, i) => v - avg(y.slice(Math.max(0, i + 1 - w), i + 1))), f: h => Array(h).fill(m) } }
+                },
+                {
+                    name: 'Trend + seasonality', min: 24, desc: 'a straight line plus a typical pattern for each calendar month',
+                    fit: (y, ks) => {
+                        const { a, b } = fcOLS(y), r = y.map((v, i) => v - (a + b * i)), S = Array(12).fill(0), C = Array(12).fill(0);
+                        ks.forEach((k, i) => { const m = +k.slice(5, 7) - 1; S[m] += r[i]; C[m]++ });
+                        const mean = S.reduce((s, v, m) => s + v / (C[m] || 1), 0) / 12, sea = S.map((v, m) => v / (C[m] || 1) - mean);
+                        return { res: y.map((v, i) => r[i] - sea[+ks[i].slice(5, 7) - 1]), f: (h, fk) => Array.from({ length: h }, (_, i) => a + b * (y.length + i) + sea[+fk[i].slice(5, 7) - 1]) }
+                    }
+                }
+            ];
+
+            // test every model on the last 3 known months, keep the best, predict the next 3 months
+            function fcCompute(S) {
+                const y = S.y, n = y.length, H = 3;
+                if (n < 4) return { ok: false, msg: `Only ${n} month${n == 1 ? '' : 's'} of data found. A forecast needs at least 4 months of history.` };
+                const fk = Array.from({ length: H }, (_, i) => fcKey(fcIdx(S.keys[n - 1]) + 1 + i)), notes = [...S.notes];
+                let cmp = [], pick = FC_MODELS[0], hold = 0;
+                if (n >= 9) {
+                    const tr = y.slice(0, n - H), te = y.slice(n - H), tk = S.keys.slice(0, n - H), tf = S.keys.slice(n - H), lvl = Math.abs(avg(te)) || 1;
+                    cmp = FC_MODELS.filter(m => tr.length >= m.min).map(m => { const p = m.fit(tr, tk).f(H, tf), mae = avg(p.map((v, i) => Math.abs(v - te[i]))); return { m, mae, pct: mae / lvl * 100, rmse: Math.sqrt(avg(p.map((v, i) => (v - te[i]) ** 2))) } });
+                    const b = cmp.reduce((x, z) => z.mae < x.mae ? z : x); pick = b.m; hold = b.rmse; b.best = true
+                } else notes.push(`Only ${n} months of history, so the models could not be tested against known months. A linear trend is used; treat this as a rough indication.`);
+                const fit = pick.fit(y, S.keys), p = fit.f(H, fk), df = Math.max(1, fit.res.length - 2), sg = Math.max(Math.sqrt(fit.res.reduce((s, v) => s + v * v, 0) / df), hold), nonneg = y.every(v => v >= 0);
+                const fc = p.map((v, i) => { const w = 1.28 * sg * Math.sqrt(1 + .5 * i); let vv = v, lo = v - w, hi = v + w; if (nonneg) { vv = Math.max(0, v); lo = Math.max(0, lo); hi = Math.max(vv, hi) } return { k: fk[i], v: vv, lo, hi } });
+                const l3 = y.slice(-H), pct = avg(l3) ? (avg(fc.map(f => f.v)) - avg(l3)) / Math.abs(avg(l3)) * 100 : null;
+                return { ok: true, keys: S.keys, y, fc, pick, cmp, notes, pct }
+            }
+
+
+            /* ===== POWERPOINT GENERATOR: builds an editable .pptx (native charts) from the current data ===== */
+            const PS = { theme: 'slate', busy: false, msg: '', title: '', sub: '', author: '', footer: '', metric: '', by: '', notes: true, nums: true, order: [], off: [], custom: [], view: -1, sig: '', cc: { bg: '#EEF2FF', card: '#FFFFFF', ink: '#1B2140', head: '#1E2A5A', a0: '#4F46E5', a1: '#EC4899', a2: '#10B981', a3: '#F59E0B', a4: '#06B6D4' } };
+            const pgCats = () => { const c = cols('categorical'); return PS.by && c.includes(PS.by) ? [PS.by, ...c.filter(x => x !== PS.by)] : c };
+            const PT = {
+                slate: { n: 'Slate Navy', bg: 'F2F4FB', panel: 'FFFFFF', line: 'DDE1F0', ink: '1E2547', mut: '5B6384', head: '1E2A5A', acc: ['4CB38C', '6B7BE0', 'D9485F', 'F2B84B', 'E57A3C', '3E9BA8', '8E6BD8', '5AA2F0'] },
+                teal: { n: 'Clean Teal', bg: 'EEF5F3', panel: 'FFFFFF', line: 'D9E8E4', ink: '10343A', mut: '587C80', head: '0F4F4C', acc: ['1F9D7A', 'E4574C', '14365D', '6CC7A6', 'F2A541', '3FA7A0', '0F5F5A', 'F08A7E'] },
+                violet: { n: 'Violet Pink (InsightFlow)', bg: 'F3EAFB', panel: 'FFFFFF', line: 'D9C5EE', ink: '22145C', mut: '5F4E90', head: '4C1D95', acc: ['7C3AED', 'EC4899', '38BDF8', '34D399', 'F59E0B', '818CF8', 'FB7185', 'A78BFA'] },
+                ocean: { n: 'Ocean Blue', bg: 'EAF3FC', panel: 'FFFFFF', line: 'D3E3F5', ink: '0B2A4A', mut: '52708F', head: '0B3D91', acc: ['1E88E5', '00ACC1', '3949AB', '26C6DA', 'FFB300', '43A047', '8E24AA', 'F4511E'] },
+                sunset: { n: 'Sunset Glow', bg: 'FFF3EC', panel: 'FFFFFF', line: 'F5DACB', ink: '3B1A12', mut: '8A5A4A', head: 'B5301B', acc: ['FF6B35', 'F7B801', 'D7263D', '8E2C6B', '2E86AB', 'F18F01', 'C73E1D', '6A4C93'] },
+                forest: { n: 'Forest Green', bg: 'EBF4EA', panel: 'FFFFFF', line: 'D5E6D3', ink: '123221', mut: '587561', head: '14532D', acc: ['2E7D32', '8BC34A', 'F9A825', '00695C', '6D4C41', '7CB342', 'C0CA33', '388E3C'] },
+                neon: { n: 'Neon Dark', bg: '071433', panel: '0C2058', line: '1F4C99', ink: 'EAF6FF', mut: '8DB5E8', head: '02050F', acc: ['22E5F0', 'FFD43B', '7EC8FF', '8EF0A0', 'FF4D6D', 'B79CFF', '4FA3FF', 'FF9F43'], dark: 1 },
+                midnight: { n: 'Midnight Violet (dark)', bg: '1A1033', panel: '241848', line: '3B2A6B', ink: 'F3ECFF', mut: 'B7A6E8', head: '0B0618', acc: ['A78BFA', 'F472B6', '38BDF8', '34D399', 'FBBF24', 'FB7185', '818CF8', '2DD4BF'], dark: 1 }
+            };
+            const pgMix = (a, b, k) => { const p = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)), A = p(a), B = p(b); return A.map((v, i) => Math.round(v + (B[i] - v) * k).toString(16).padStart(2, '0')).join('').toUpperCase() };
+            const pgCut = (s, n) => { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s };
+            const pgPct = c => (c >= 0 ? '+' : '') + c.toFixed(1) + '%';
+            /* ---- 30 themes: the dashboard's theme library, converted for slides ---- */
+            const PGP = {   /* n name · g group · b background · p cards · i text · m muted text · a 8 accents · h header · d dark */
+                ocean: { n: 'Ocean Blue', g: 'Light', b: ['#DCEBFA', '#F4F9FF'], p: '#FFFFFF', i: '#0B2A4A', m: '#52708F', a: ['#1E88E5', '#00ACC1', '#3949AB', '#26C6DA', '#FFB300', '#43A047', '#8E24AA', '#F4511E'], h: ['#0B3D91', '#1E88E5'] },
+                sunset: { n: 'Sunset Glow', g: 'Light', b: ['#FFE9DC', '#FFF7F2'], p: '#FFFFFF', i: '#3B1A12', m: '#8A5A4A', a: ['#FF6B35', '#F7B801', '#D7263D', '#8E2C6B', '#2E86AB', '#F18F01', '#C73E1D', '#6A4C93'], h: ['#B5301B', '#FF8A3D'] },
+                forest: { n: 'Forest Green', g: 'Light', b: ['#DDEBDD', '#F5FAF3'], p: '#FFFFFF', i: '#123221', m: '#587561', a: ['#2E7D32', '#8BC34A', '#F9A825', '#00695C', '#6D4C41', '#7CB342', '#C0CA33', '#388E3C'], h: ['#14532D', '#2E7D32'] },
+                rose: { n: 'Rose Gold', g: 'Light', b: ['#F8E4E1', '#FFF8F6'], p: '#FFFFFF', i: '#40212A', m: '#8D6670', a: ['#C9788B', '#E8B4A0', '#9C4F66', '#D4A373', '#7A5C61', '#E29578', '#B56576', '#6D597A'], h: ['#8C4A5E', '#D58A9C'] },
+                purple: { n: 'Royal Purple', g: 'Light', b: ['#E9E0FA', '#F8F5FF'], p: '#FFFFFF', i: '#24134D', m: '#6A5A99', a: ['#7C3AED', '#A855F7', '#EC4899', '#6366F1', '#F59E0B', '#14B8A6', '#C026D3', '#4F46E5'], h: ['#4C1D95', '#7C3AED'] },
+                candy: { n: 'Candy Pop', g: 'Light', b: ['#FFE3F1', '#FFF6FB'], p: '#FFFFFF', i: '#4A1038', m: '#9B5B86', a: ['#FF4DA6', '#7C4DFF', '#00C2D1', '#FFB020', '#FF6B6B', '#3DDC97', '#A66CFF', '#FF8FB8'], h: ['#D6197A', '#FF6FB5'] },
+                mint: { n: 'Mint Fresh', g: 'Light', b: ['#DFF5EC', '#F5FFFB'], p: '#FFFFFF', i: '#0F3B2E', m: '#4F8575', a: ['#10B981', '#34D399', '#0EA5E9', '#F59E0B', '#6366F1', '#14B8A6', '#84CC16', '#EC4899'], h: ['#047857', '#10B981'] },
+                coral: { n: 'Coral Reef', g: 'Light', b: ['#FFE5DE', '#E6F7F7'], p: '#FFFFFF', i: '#12363A', m: '#5E8286', a: ['#FF6F61', '#2BB3B1', '#FFC145', '#355C7D', '#F67280', '#6C5B7B', '#99B898', '#C06C84'], h: ['#E4572E', '#17B3B0'] },
+                gold: { n: 'Gold Rush', g: 'Light', b: ['#FBF0D0', '#FFFAEA'], p: '#FFFFFF', i: '#3A2A05', m: '#8A6F2A', a: ['#D4A017', '#B8860B', '#8C5A0B', '#E9B949', '#5B3A29', '#C28A2C', '#A47148', '#F2C94C'], h: ['#6B4A06', '#D4A017'] },
+                autumn: { n: 'Autumn', g: 'Light', b: ['#F6E3CF', '#FFF6EA'], p: '#FFFFFF', i: '#3A1F0F', m: '#8B5E3C', a: ['#C1440E', '#E08E0B', '#7A3E0B', '#9A6A1C', '#6B8E23', '#B5651D', '#8C2F1B', '#D9A441'], h: ['#7A2E0E', '#D9822B'] },
+                earth: { n: 'Earth Tones', g: 'Light', b: ['#E8E2D5', '#F8F5EE'], p: '#FFFFFF', i: '#2E2A1F', m: '#7A7260', a: ['#8D6E4B', '#6B8F71', '#C08552', '#4A6741', '#A68A64', '#7C5E3C', '#8FA382', '#B07D4F'], h: ['#4A3B26', '#8D6E4B'] },
+                berry: { n: 'Berry Blast', g: 'Light', b: ['#F2DDF0', '#FCF5FB'], p: '#FFFFFF', i: '#3A0E3A', m: '#8A4F8A', a: ['#B5179E', '#7209B7', '#F72585', '#3A0CA3', '#4361EE', '#4CC9F0', '#D00064', '#560BAD'], h: ['#560BAD', '#B5179E'] },
+                sky: { n: 'Sky Pastel', g: 'Light', b: ['#E3F2FD', '#FBFDFF'], p: '#FFFFFF', i: '#1B3550', m: '#6E8BA8', a: ['#5FA8F0', '#A98BDB', '#5FBFB4', '#F5A94A', '#EE7BA3', '#7FC686', '#6FB1F5', '#C47FD6'], h: ['#4A90D9', '#8EC5FC'] },
+                corp: { n: 'Corporate Blue', g: 'Light', b: ['#E2E8F0', '#F8FAFC'], p: '#FFFFFF', i: '#0F172A', m: '#64748B', a: ['#2563EB', '#0EA5E9', '#6366F1', '#14B8A6', '#F59E0B', '#EF4444', '#8B5CF6', '#22C55E'], h: ['#0F172A', '#334155'] },
+                gray: { n: 'Grayscale Pro', g: 'Light', b: ['#E5E7EB', '#F9FAFB'], p: '#FFFFFF', i: '#111827', m: '#6B7280', a: ['#111827', '#4B5563', '#9CA3AF', '#374151', '#6B7280', '#B8BEC9', '#1F2937', '#525866'], h: ['#111827', '#4B5563'] },
+                retro: { n: 'Retro Pop', g: 'Light', b: ['#FFF1C9', '#FFFBEA'], p: '#FFFFFF', i: '#2B2118', m: '#7D6B4F', a: ['#E63946', '#F4A261', '#2A9D8F', '#264653', '#E9C46A', '#8338EC', '#06D6A0', '#FF006E'], h: ['#264653', '#E76F51'] },
+                midnight: { n: 'Midnight Violet', g: 'Dark', d: 1, b: ['#1A1033', '#0B0618'], p: '#241848', i: '#F3ECFF', m: '#B7A6E8', a: ['#A78BFA', '#F472B6', '#38BDF8', '#34D399', '#FBBF24', '#FB7185', '#818CF8', '#2DD4BF'], h: ['#3B1F7A', '#7C3AED'] },
+                emerald: { n: 'Dark Emerald', g: 'Dark', d: 1, b: ['#06241C', '#020D0A'], p: '#0C3328', i: '#E6FFF5', m: '#8FCDB5', a: ['#34D399', '#A7F3D0', '#FBBF24', '#38BDF8', '#F472B6', '#84CC16', '#2DD4BF', '#FB923C'], h: ['#064E3B', '#10B981'] },
+                carbon: { n: 'Carbon Orange', g: 'Dark', d: 1, b: ['#1C1C1F', '#0A0A0B'], p: '#26262B', i: '#F5F5F5', m: '#A3A3AD', a: ['#FF7A18', '#FFC53D', '#4ADE80', '#38BDF8', '#F43F5E', '#A78BFA', '#22D3EE', '#FACC15'], h: ['#3A1A00', '#FF7A18'] },
+                deep: { n: 'Deep Ocean', g: 'Dark', d: 1, b: ['#031B34', '#010B17'], p: '#0A2A4A', i: '#E6F4FF', m: '#8FB8DB', a: ['#38BDF8', '#22D3EE', '#818CF8', '#34D399', '#FBBF24', '#F472B6', '#60A5FA', '#2DD4BF'], h: ['#0A3D6E', '#1D8FE1'] },
+                crimson: { n: 'Crimson Night', g: 'Dark', d: 1, b: ['#2A0A12', '#0F0408'], p: '#3A1019', i: '#FFEFF2', m: '#D4A0AB', a: ['#FF4D6D', '#FFB703', '#FB8500', '#E5989B', '#8ECAE6', '#B5838D', '#F72585', '#CDB4DB'], h: ['#7A0C24', '#E11D48'] },
+                cyber: { n: 'Cyber Neon', g: 'Dark', d: 1, b: ['#0D0221', '#05010F'], p: '#1A0B3B', i: '#F5F0FF', m: '#A89BD6', a: ['#00F5D4', '#F15BB5', '#FEE440', '#9B5DE5', '#00BBF9', '#FF6D00', '#80ED99', '#FF006E'], h: ['#240046', '#9D4EDD'] },
+                graphite: { n: 'Graphite Blue', g: 'Dark', d: 1, b: ['#1B2230', '#0D111A'], p: '#252F42', i: '#EEF2FF', m: '#9AA7C2', a: ['#60A5FA', '#34D399', '#FBBF24', '#F87171', '#A78BFA', '#22D3EE', '#F472B6', '#4ADE80'], h: ['#1E293B', '#3B82F6'] },
+                neonmag: { n: 'Neon Magenta', g: 'Neon', f: '#C026D3', br: '#F0ABFC', tt: '#F5D0FE', hs: '#E879F9', hf: 'rgba(60,8,80,.6)', sc: '#F0ABFC', b: ['#1A0630', '#06010F'], p: 'rgba(40,10,70,.78)', ps: '#280A46', i: '#FDF4FF', m: '#D8A8EC', a: ['#F472B6', '#A78BFA', '#22D3EE', '#FBBF24', '#FB7185', '#34D399', '#E879F9', '#60A5FA'] },
+                neongrn: { n: 'Neon Green', g: 'Neon', f: '#22C55E', br: '#86EFAC', tt: '#BBF7D0', hs: '#4ADE80', hf: 'rgba(4,50,24,.6)', sc: '#86EFAC', b: ['#021A0C', '#000805'], p: 'rgba(5,40,22,.78)', ps: '#052816', i: '#ECFDF5', m: '#8FD1A9', a: ['#4ADE80', '#A3E635', '#22D3EE', '#FACC15', '#34D399', '#F472B6', '#86EFAC', '#38BDF8'] }
+            };
+            const pgHex = h => h.replace('#', '').toUpperCase(), pgLum = h => { const [r, g, b] = [0, 2, 4].map(i => { const v = parseInt(h.slice(i, i + 2), 16) / 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4) }); return .2126 * r + .7152 * g + .0722 * b }, pgCon = (a, b) => { const x = pgLum(a), y = pgLum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05) };
+            const pgDarken = (c, bg, min) => { let k = 0; while (pgCon(c, bg) < min && k++ < 14) c = pgMix(c, '000000', .12); return c }, pgLighten = (c, bg, min) => { let k = 0; while (pgCon(c, bg) < min && k++ < 14) c = pgMix(c, 'FFFFFF', .12); return c };
+            const PGG = { Featured: ['slate', 'teal', 'violet', 'neon', 'midnight'], 'Light themes': ['ocean', 'sunset', 'forest'], 'Dark themes': [], 'Neon control room': [] };
+            Object.keys(PGP).forEach(k => {
+                if (PT[k]) return; const s = PGP[k], A = s.a.map(pgHex);
+                if (s.f) { const panel = pgHex(s.ps), ink = pgHex(s.i); PT[k] = { n: s.n, bg: pgHex(s.b[0]), panel, line: pgMix(panel, ink, .22), ink, mut: pgLighten(pgHex(s.m), panel, 4.5), head: pgHex(s.b[1]), acc: A, dark: 1 }; PGG['Neon control room'].push(k) }
+                else if (s.d) { const panel = pgHex(s.p), ink = pgHex(s.i); PT[k] = { n: s.n, bg: pgHex(s.b[0]), panel, line: pgMix(panel, ink, .15), ink, mut: pgLighten(pgHex(s.m), panel, 4.5), head: pgHex(s.b[1]), acc: A, dark: 1 }; PGG['Dark themes'].push(k) }
+                else { const panel = pgHex(s.p), ink = pgHex(s.i), bg = pgMix(pgHex(s.b[0]), pgHex(s.b[1]), .45); PT[k] = { n: s.n, bg, panel, line: pgMix(panel, ink, .13), ink, mut: pgDarken(pgHex(s.m), panel, 4.5), head: pgDarken(pgHex(s.h[0]), 'FFFFFF', 5), acc: A }; PGG['Light themes'].push(k) }
+            });
+            ['slate', 'teal', 'violet', 'ocean', 'sunset', 'forest', 'neon', 'midnight'].forEach(k => { const th = PT[k]; th.mut = th.dark ? pgLighten(th.mut, th.panel, 4.5) : pgDarken(th.mut, th.panel, 4.5); th.head = th.dark ? th.head : pgDarken(th.head, 'FFFFFF', 5) });
+            function pgCustomTheme() { const c = PS.cc, H = pgHex, card = H(c.card), ink = H(c.ink), dk = pgLum(card) < .35, A = [c.a0, c.a1, c.a2, c.a3, c.a4].map(H); A.push(pgMix(A[0], 'FFFFFF', .35), pgMix(A[1], 'FFFFFF', .35), pgMix(A[2], 'FFFFFF', .35)); return { n: 'Custom colours', bg: H(c.bg), panel: card, line: pgMix(card, ink, .14), ink, mut: dk ? pgLighten(pgMix(ink, card, .4), card, 4.5) : pgDarken(pgMix(ink, card, .4), card, 4.5), head: pgDarken(H(c.head), 'FFFFFF', 4.5), acc: A, dark: dk ? 1 : 0 } }
+            const pgTheme = () => PS.theme == 'custom' ? pgCustomTheme() : (PT[PS.theme] || PT.slate);
+            function pgLoad() {
+                if (window.PptxGenJS) return Promise.resolve();
+                const urls = ['https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js', 'https://cdnjs.cloudflare.com/ajax/libs/pptxgenjs/3.12.0/pptxgen.bundle.js'];
+                const t = i => new Promise((ok, no) => { if (i >= urls.length) return no(new Error('Could not load the PowerPoint library. Check your internet connection and try again.')); const s = document.createElement('script'); s.src = urls[i]; s.onload = () => window.PptxGenJS ? ok() : t(i + 1).then(ok, no); s.onerror = () => t(i + 1).then(ok, no); document.head.appendChild(s) });
+                return t(0)
+            }
+            /* --- analyse the data once, then describe every slide --- */
+            function pgPlan() {
+                const rs = R(), T = pgTheme(), N = cols('numeric'), C = pgCats(), Dt = cols('date'), m = (N.includes(PS.metric) ? PS.metric : MM(N)) || null, lb = m || 'Count', ag = m ? 'sum' : 'count';
+                const top = (c, k) => grp(rs, r => r[c], m, ag).sort((a, b) => b[1] - a[1]).slice(0, k), ser = (meas, agg) => { try { return Dt[0] ? fcSeries(rs, Dt[0], meas, agg) : null } catch (e) { return null } };
+                const sC = ser(null, 'count'), sS = m ? ser(m, 'sum') : null, sr = sS || sC, tr = sr && sr.y.length > 1 ? sr : null, dl = S => S && S.y.length > 1 && S.y[S.y.length - 2] ? (S.y[S.y.length - 1] - S.y[S.y.length - 2]) / Math.abs(S.y[S.y.length - 2]) * 100 : null;
+                const o = outl(rs), oc = Object.values(o).reduce((a, b) => a + b, 0), ms = Object.values(D.miss).reduce((a, b) => a + b, 0), n0 = D.n || rs.length, cells = n0 * D.cols.length, nv = N.reduce((s, c) => s + vals(rs, c).length, 0);
+                const comp = cells ? 100 * (1 - ms / cells) : 100, dupF = n0 ? 100 * (1 - D.dup / n0) : 100, outF = 100 * (1 - oc / Math.max(nv, 1)), score = Math.round((comp + dupF + outF) / 3);
+                const c0 = C[0] ? top(C[0], 60) : [], c0t = c0.reduce((s, a) => s + Math.max(a[1], 0), 0), share = c0.length && c0t ? 100 * c0[0][1] / c0t : null, c1 = C[1] ? top(C[1], 8) : c0.slice(0, 8), c1t = C[1] ? grp(rs, r => r[C[1]], m, ag).reduce((s, a) => s + Math.max(a[1], 0), 0) : c0t;
+                let fr = null; if (m && Dt[0]) { const S = sS, r = S && fcCompute(S); if (r && r.ok) fr = r }
+                const f3 = fr ? avg(fr.fc.map(f => f.v)) : null, l3 = fr ? avg(fr.y.slice(-3)) : null, fpct = fr && l3 ? (f3 - l3) / Math.abs(l3) * 100 : null;
+                const x = m ? vals(rs, m) : [], ins = insights(rs), title = D.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()), today = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+                let bp = null; if (N.length > 1) for (let i = 0; i < N.length; i++)for (let j = i + 1; j < N.length; j++) { const r = pear(rs, N[i], N[j]); if (!bp || Math.abs(r) > Math.abs(bp[2])) bp = [N[i], N[j], r] }
+                const sum = [`This dataset has ${rs.length.toLocaleString()} rows and ${D.cols.length} columns, with a data health score of ${score}%.`];
+                if (share != null && c0[0]) sum.push(`${c0[0][0]} leads ${lb} by ${C[0]} with ${share.toFixed(1)}% of the total.`);
+                if (tr) { const dd = dl(tr); sum.push(`Monthly ${lb} moved from ${fmt(tr.y[0])} to ${fmt(tr.y[tr.y.length - 1])}${dd != null ? `; the latest month is ${pgPct(dd)} versus the previous month` : ''}.`) }
+                if (fr) sum.push(`The forecast expects ${fmt(fr.fc.reduce((s, f) => s + f.v, 0))} over the next three months (${pgPct(fpct)} versus the last three).`);
+                const P = [];
+                /* 1 title */
+                P.push({ id: 'title', t: 'Title', notes: `Introduce the analysis of ${title}.`, fn(s, p) { s.background = { color: T.head }; s.addShape(p.ShapeType.rect, { x: 0, y: 0, w: .35, h: 7.5, fill: { color: T.acc[0] }, line: { color: T.acc[0] } }); s.addText('DATA ANALYSIS REPORT', { x: .9, y: 1.9, w: 11, h: .5, fontSize: 16, bold: true, color: T.acc[1], charSpacing: 6, fontFace: 'Calibri' }); s.addText(PS.title || title, { x: .9, y: 2.4, w: 11.5, h: 1.6, fontSize: 54, bold: true, color: 'FFFFFF', fontFace: 'Calibri', valign: 'top', fit: 'shrink' }); s.addText(PS.sub || `${rs.length.toLocaleString()} rows · ${D.cols.length} columns · ${today}`, { x: .9, y: 4.2, w: 11, h: .5, fontSize: 20, color: 'D9DDF2', fontFace: 'Calibri' }); T.acc.slice(0, 5).forEach((c, i) => s.addShape(p.ShapeType.ellipse, { x: .9 + i * .55, y: 5.2, w: .38, h: .38, fill: { color: c }, line: { color: c } })); if (PS.author) s.addText('Presented by ' + PS.author, { x: .9, y: 6.0, w: 10, h: .5, fontSize: 20, color: 'FFFFFF', fontFace: 'Calibri' }); s.addText('Created with InsightFlow', { x: .9, y: 6.7, w: 6, h: .4, fontSize: 14, color: 'B7BEE0', fontFace: 'Calibri' }) } });
+                /* 2 overview */
+                const K = [['Records', rs.length.toLocaleString(), `${D.cols.length} columns`]];
+                if (m) K.push([`Total ${m}`, fmt(x.reduce((a, b) => a + b, 0)), `${x.length.toLocaleString()} values`], [`Average ${m}`, fmt(avg(x)), `min ${fmt(mn1(x))} · max ${fmt(mx1(x))}`]);
+                if (c0[0]) K.push([`Top ${C[0]}`, pgCut(c0[0][0], 12), `${fmt(c0[0][1])} · ${share.toFixed(1)}% of total`]);
+                K.push(['Data health', score + '%', `${oc} outliers · ${D.dup} duplicates`]);
+                P.push({ id: 'overview', t: 'Overview', notes: sum.join(' '), fn(s, p) { this.base(s, p, 'Overview'); const w = (12.3 - .2 * (K.length - 1)) / K.length; K.forEach((k, i) => { const xx = .5 + i * (w + .2); this.card(s, p, xx, 1.5, w, 1.7); s.addShape(p.ShapeType.rect, { x: xx, y: 1.75, w: .07, h: .9, fill: { color: T.acc[i % 8] }, line: { color: T.acc[i % 8] } }); s.addText(k[0], { x: xx + .25, y: 1.62, w: w - .3, h: .4, fontSize: 13, bold: true, color: T.mut, fontFace: 'Calibri' }); s.addText(String(k[1]), { x: xx + .25, y: 2.0, w: w - .3, h: .7, fontSize: String(k[1]).length > 9 ? 22 : 30, bold: true, color: T.ink, fontFace: 'Calibri', fit: 'shrink' }); s.addText(k[2], { x: xx + .25, y: 2.7, w: w - .3, h: .4, fontSize: 11, color: T.mut, fontFace: 'Calibri' }) }); this.card(s, p, .5, 3.5, 12.3, 3.2); s.addText('Executive summary', { x: .8, y: 3.65, w: 6, h: .5, fontSize: 18, bold: true, color: T.ink, fontFace: 'Calibri' }); s.addText(sum.map(t => ({ text: t, options: { bullet: { code: '25CF', color: T.acc[1] }, breakLine: true, paraSpaceAfter: 8 } })), { x: .8, y: 4.2, w: 11.7, h: 2.4, fontSize: 19, color: T.ink, fontFace: 'Calibri', valign: 'top' }) } });
+                /* 3 insights */
+                if (ins.length) P.push({ id: 'insights', t: 'Key insights', notes: ins.slice(0, 4).join(' '), fn(s, p) { this.base(s, p, 'Key insights'); ins.slice(0, 4).forEach((t, i) => { const xx = .5 + (i % 2) * 6.25, yy = 1.5 + Math.floor(i / 2) * 2.55; this.card(s, p, xx, yy, 6.05, 2.3); s.addShape(p.ShapeType.ellipse, { x: xx + .3, y: yy + .35, w: .6, h: .6, fill: { color: T.acc[i % 8] }, line: { color: T.acc[i % 8] } }); s.addText(String(i + 1), { x: xx + .3, y: yy + .35, w: .6, h: .6, fontSize: 18, bold: true, color: 'FFFFFF', align: 'center', valign: 'middle', fontFace: 'Calibri' }); s.addText(t, { x: xx + 1.15, y: yy + .38, w: 4.7, h: 1.8, fontSize: 18, color: T.ink, fontFace: 'Calibri', valign: 'top', fit: 'shrink' }) }) } });
+                /* 4 trend */
+                if (tr) { const ys = tr.y, mxI = ys.indexOf(Math.max(...ys)), mnI = ys.indexOf(Math.min(...ys)), dd = dl(tr); P.push({ id: 'trend', t: `${lb} trend`, notes: `Peak in ${fcLab(tr.keys[mxI])}, lowest in ${fcLab(tr.keys[mnI])}.`, fn(s, p) { this.base(s, p, `${lb} by month`); this.card(s, p, .5, 1.45, 8.5, 5.3); s.addChart(p.charts.LINE, [{ name: lb, labels: tr.keys.map(fcShort), values: ys }], this.ch({ x: .7, y: 1.6, w: 8.1, h: 5.0, chartColors: [T.acc[0]], lineSize: 3, lineDataSymbolSize: 8, showLegend: false })); this.card(s, p, 9.25, 1.45, 3.55, 5.3);[['Peak month', `${fcLab(tr.keys[mxI])}`, fmt(ys[mxI])], ['Lowest month', `${fcLab(tr.keys[mnI])}`, fmt(ys[mnI])], ['Monthly average', '', fmt(avg(ys))], ['Latest vs previous', '', dd == null ? 'n/a' : pgPct(dd)]].forEach((r, i) => { s.addText(r[0], { x: 9.5, y: 1.7 + i * 1.28, w: 3.1, h: .35, fontSize: 12, bold: true, color: T.mut, fontFace: 'Calibri' }); s.addText(r[2], { x: 9.5, y: 2.0 + i * 1.28, w: 3.1, h: .5, fontSize: 26, bold: true, color: T.ink, fontFace: 'Calibri' }); if (r[1]) s.addText(r[1], { x: 9.5, y: 2.5 + i * 1.28, w: 3.1, h: .3, fontSize: 12, color: T.mut, fontFace: 'Calibri' }) }) } }) }
+                /* 5 categories */
+                if (c0.length) { const b8 = c0.slice(0, 8), d6 = c0.length > 6 ? [...c0.slice(0, 6), ['Other', c0.slice(6).reduce((s, a) => s + a[1], 0)]] : c0; P.push({ id: 'categories', t: `${lb} by ${C[0]}`, notes: `${c0[0][0]} is the largest ${C[0]}.`, fn(s, p) { this.base(s, p, `${lb} by ${C[0]}`); this.card(s, p, .5, 1.45, 7, 5.3); s.addChart(p.charts.BAR, [{ name: lb, labels: b8.map(a => pgCut(a[0], 14)), values: b8.map(a => a[1]) }], this.ch({ x: .7, y: 1.6, w: 6.6, h: 5.0, barDir: 'col', valAxisMinVal: 0, chartColors: T.acc.slice(0, b8.length), showLegend: false, showValue: true, dataLabelColor: T.ink, dataLabelFontSize: 11, dataLabelFormatCode: '#,##0' })); this.card(s, p, 7.75, 1.45, 5.05, 5.3); s.addText(`Share of ${lb}`, { x: 8, y: 1.55, w: 4.5, h: .45, fontSize: 16, bold: true, color: T.ink, fontFace: 'Calibri' }); s.addChart(p.charts.DOUGHNUT, [{ name: lb, labels: d6.map(a => pgCut(a[0], 14)), values: d6.map(a => Math.max(a[1], 0)) }], { x: 7.85, y: 2.0, w: 4.85, h: 4.6, holeSize: 58, chartColors: T.acc.slice(0, d6.length), showLegend: true, legendPos: 'b', legendFontSize: 12, legendColor: T.mut, showPercent: true, showValue: false, dataLabelColor: 'FFFFFF', dataLabelFontSize: 12, dataBorder: { pt: 2, color: T.panel } }) } }) }
+                /* 6 top items table */
+                if (c1.length) { const lab = C[1] || C[0]; P.push({ id: 'top', t: `Top ${lab}`, notes: `Ranking of ${lab} by ${lb}.`, fn(s, p) { this.base(s, p, `Top ${lab} by ${lb}`); this.card(s, p, .5, 1.45, 6.2, 5.3); s.addChart(p.charts.BAR, [{ name: lb, labels: c1.map(a => pgCut(a[0], 16)).reverse(), values: c1.map(a => a[1]).reverse() }], this.ch({ x: .6, y: 1.6, w: 6.0, h: 5.0, barDir: 'bar', valAxisMinVal: 0, chartColors: [T.acc[1]], showLegend: false, showValue: true, dataLabelColor: T.ink, dataLabelFontSize: 11, dataLabelFormatCode: '#,##0' })); this.card(s, p, 6.95, 1.45, 5.85, 5.3); const hd = o2 => ({ text: o2, options: { bold: true, color: 'FFFFFF', fill: { color: T.head }, fontFace: 'Calibri', fontSize: 13 } }); s.addTable([[hd('#'), hd(lab), hd(lb), hd('Share')], ...c1.map((a, i) => [{ text: String(i + 1), options: { color: T.mut } }, { text: pgCut(a[0], 18), options: { bold: true, color: T.ink } }, { text: fmt(a[1]), options: { color: T.ink } }, { text: c1t ? (100 * a[1] / c1t).toFixed(1) + '%' : '', options: { color: T.mut } }])], { x: 7.15, y: 1.7, w: 5.45, colW: [.5, 2.15, 1.5, 1.3], fontSize: 13, fontFace: 'Calibri', color: T.ink, fill: { color: T.panel }, border: { type: 'solid', color: T.line, pt: .75 }, rowH: .46 }) } }) }
+                /* 7 relationships */
+                if (bp) { const ns = N.slice(0, 6), pts = rs.filter(r => r[bp[0]] != null && r[bp[1]] != null).slice(0, 300); const yv = pts.map(r => +r[bp[1]]), y0 = Math.min(0, ...yv), q = Math.pow(10, Math.floor(Math.log10((Math.max(...yv) - y0) || 1))), nmin = y0 < 0 ? Math.floor(y0 / q) * q : 0; P.push({ id: 'relations', t: 'Relationships', notes: `${bp[0]} and ${bp[1]} have a correlation of ${bp[2].toFixed(2)}.`, fn(s, p) { this.base(s, p, `${bp[0]} vs ${bp[1]} (r = ${bp[2].toFixed(2)})`); this.card(s, p, .5, 1.45, 6.6, 5.3); s.addChart(p.charts.SCATTER, [{ name: 'X-Axis', values: pts.map(r => +r[bp[0]]) }, { name: bp[1], values: pts.map(r => +r[bp[1]]) }], this.ch({ x: .6, y: 1.6, w: 6.4, h: 5.0, chartColors: [T.acc[1]], lineSize: 0, lineDataSymbolSize: 7, valAxisMinVal: nmin, valAxisCrossesAt: nmin, showLegend: false, showValAxisTitle: true, valAxisTitle: bp[1], showCatAxisTitle: true, catAxisTitle: bp[0], valAxisTitleColor: T.mut, catAxisTitleColor: T.mut, valAxisTitleFontSize: 12, catAxisTitleFontSize: 12 })); this.card(s, p, 7.35, 1.45, 5.45, 5.3); s.addText('Correlation matrix', { x: 7.6, y: 1.55, w: 5, h: .45, fontSize: 16, bold: true, color: T.ink, fontFace: 'Calibri' }); const cell = v => ({ text: v.toFixed(2), options: { align: 'center', bold: true, color: Math.abs(v) > .6 ? 'FFFFFF' : T.ink, fill: { color: pgMix(T.panel, v >= 0 ? T.acc[0] : T.acc[2], .12 + .83 * Math.abs(v)) } } }), h2 = t => ({ text: pgCut(t, 8), options: { bold: true, color: T.mut, align: 'center', fontSize: 11 } }); s.addTable([[{ text: '' }, ...ns.map(h2)], ...ns.map(a => [{ text: pgCut(a, 9), options: { bold: true, color: T.mut, fontSize: 11 } }, ...ns.map(b => cell(pear(rs, a, b)))])], { x: 7.6, y: 2.1, w: 4.95, fontSize: 12, fontFace: 'Calibri', border: { type: 'solid', color: T.panel, pt: 2 }, rowH: Math.min(.6, 4.2 / (ns.length + 1)) }) } }) }
+                /* 8 forecast */
+                if (fr) { const hy = fr.y.slice(-18), hk = fr.keys.slice(-18), L = [...hk.map(fcShort), ...fr.fc.map(f => fcShort(f.k))], pad = Array(hy.length - 1).fill(null), pd = Array(fr.fc.length).fill(null); P.push({ id: 'forecast', t: '3-month forecast', notes: `Model: ${fr.pick.name}. ${sum[sum.length - 1]}`, fn(s, p) { this.base(s, p, `3-month forecast of ${lb}`); this.card(s, p, .5, 1.45, 8.3, 5.3); s.addChart(p.charts.LINE, [{ name: 'Actual', labels: L, values: [...hy, ...pd] }, { name: 'Forecast', labels: L, values: [...pad, hy[hy.length - 1], ...fr.fc.map(f => f.v)] }, { name: 'Low (80%)', labels: L, values: [...pad, hy[hy.length - 1], ...fr.fc.map(f => f.lo)] }, { name: 'High (80%)', labels: L, values: [...pad, hy[hy.length - 1], ...fr.fc.map(f => f.hi)] }], this.ch({ x: .65, y: 1.6, w: 8.0, h: 5.0, chartColors: [T.acc[0], T.acc[1], T.mut, T.mut], lineSize: 3, lineDataSymbolSize: 7, lineDash: ['solid', 'dash', 'sysDot', 'sysDot'], showLegend: true, legendPos: 'b', legendFontSize: 12, legendColor: T.mut, displayBlanksAs: 'gap' })); this.card(s, p, 9.05, 1.45, 3.75, 5.3); const hd = o2 => ({ text: o2, options: { bold: true, color: 'FFFFFF', fill: { color: T.head }, fontSize: 12 } }); s.addTable([[hd('Month'), hd('Predicted'), hd('Range')], ...fr.fc.map(f => [{ text: fcLab(f.k), options: { bold: true, color: T.ink } }, { text: fmt(f.v), options: { bold: true, color: T.acc[0] } }, { text: `${fmt(f.lo)} to ${fmt(f.hi)}`, options: { color: T.mut, fontSize: 10 } }])], { x: 9.2, y: 1.65, w: 3.45, colW: [1.05, 1.0, 1.4], fontSize: 12, fontFace: 'Calibri', fill: { color: T.panel }, border: { type: 'solid', color: T.line, pt: .75 }, rowH: .5 }); s.addText(`Next 3 months: ${fmt(fr.fc.reduce((a, f) => a + f.v, 0))}${fpct != null ? ` (${pgPct(fpct)} vs last 3 months)` : ''}`, { x: 9.2, y: 4.1, w: 3.45, h: .8, fontSize: 14, bold: true, color: T.ink, fontFace: 'Calibri' }); s.addText(`Model: ${fr.pick.name}. The shaded range is an approximate 80% interval; forecasts cannot foresee one-off events.`, { x: 9.2, y: 4.95, w: 3.45, h: 1.6, fontSize: 11, color: T.mut, fontFace: 'Calibri', valign: 'top' }) } }) }
+                /* 9 data quality */
+                const missT = Object.entries(D.miss).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5), outT = Object.entries(o).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 5);
+                P.push({ id: 'quality', t: 'Data quality', notes: `Data health score ${score}%. ${oc} outliers and ${ms} missing values.`, fn(s, p) { this.base(s, p, 'Data quality');[[comp, 'Completeness'], [dupF, 'Duplicate-free'], [outF, 'Outlier-free']].forEach((q, i) => { const xx = .5 + i * 4.15, c = T.acc[i]; this.card(s, p, xx, 1.45, 4.0, 1.9); s.addText(q[1], { x: xx + .3, y: 1.55, w: 3.4, h: .4, fontSize: 14, bold: true, color: T.mut, fontFace: 'Calibri' }); s.addText(Math.round(q[0]) + '%', { x: xx + .3, y: 1.95, w: 3.4, h: .7, fontSize: 36, bold: true, color: T.ink, fontFace: 'Calibri' }); s.addShape(p.ShapeType.roundRect, { x: xx + .3, y: 2.85, w: 3.4, h: .22, rectRadius: .1, fill: { color: T.line }, line: { color: T.line } }); s.addShape(p.ShapeType.roundRect, { x: xx + .3, y: 2.85, w: Math.max(.15, 3.4 * Math.min(q[0], 100) / 100), h: .22, rectRadius: .1, fill: { color: c }, line: { color: c } }) }); const hd = o2 => ({ text: o2, options: { bold: true, color: 'FFFFFF', fill: { color: T.head }, fontSize: 12 } });[['Missing values by column', missT, `${ms} missing in total`], ['Outliers by column (IQR rule)', outT, `${oc} outliers in total`]].forEach((b, i) => { const xx = .5 + i * 6.25; this.card(s, p, xx, 3.6, 6.05, 3.15); s.addText(b[0], { x: xx + .3, y: 3.7, w: 5.4, h: .45, fontSize: 16, bold: true, color: T.ink, fontFace: 'Calibri' }); if (b[1].length) s.addTable([[hd('Column'), hd('Count')], ...b[1].map(e => [{ text: pgCut(e[0], 28), options: { color: T.ink } }, { text: String(e[1]), options: { bold: true, color: T.acc[i ? 2 : 4] } }])], { x: xx + .3, y: 4.2, w: 5.45, colW: [4, 1.45], fontSize: 12, fontFace: 'Calibri', fill: { color: T.panel }, border: { type: 'solid', color: T.line, pt: .75 }, rowH: .38 }); else s.addText('Nothing to fix here ✓', { x: xx + .3, y: 4.5, w: 5.4, h: .6, fontSize: 18, bold: true, color: T.acc[0], fontFace: 'Calibri' }) }) } });
+                /* 10 conclusions */
+                const con = []; if (c0[0]) con.push(`${c0[0][0]} is the leading ${C[0]} (${share.toFixed(1)}% of ${lb}); review what drives its performance.`); if (tr) { const dd = dl(tr); con.push(`${lb} peaked in ${fcLab(tr.keys[tr.y.indexOf(Math.max(...tr.y))])}${dd != null ? `; the latest month is ${pgPct(dd)} versus the previous month` : ''}.`) } if (fr) con.push(`Plan for about ${fmt(fr.fc.reduce((a, f) => a + f.v, 0))} over the next three months (${fr.pick.name} model).`); if (bp && Math.abs(bp[2]) > .4) con.push(`${bp[0]} and ${bp[1]} move together (r = ${bp[2].toFixed(2)}); use one to anticipate the other.`); con.push(oc ? `Review ${oc} outlier value${oc == 1 ? '' : 's'} before making decisions on this data.` : 'No outliers were found, so the data is ready to use.');
+                P.push({ id: 'conclusions', t: 'Conclusions', notes: con.join(' '), fn(s, p) { this.base(s, p, 'Conclusions and next steps'); this.card(s, p, .5, 1.45, 12.3, 5.3); s.addText(con.map(t => ({ text: t, options: { bullet: { code: '25CF', color: T.acc[1] }, breakLine: true, paraSpaceAfter: 14 } })), { x: .9, y: 1.7, w: 11.5, h: 4.8, fontSize: 22, color: T.ink, fontFace: 'Calibri', valign: 'top' }) } });
+                /* agenda, closing and your own slides */
+                P.AG = [];
+                P.push({ id: 'agenda', t: 'Agenda', notes: 'Outline of the presentation.', fn(s, p) { this.base(s, p, 'Agenda'); const it = P.AG.slice(0, 10), two = it.length > 5, per = two ? Math.ceil(it.length / 2) : it.length; it.forEach((t, i) => { const c = Math.floor(i / per), r = i % per, xx = .5 + c * 6.25, yy = 1.5 + r * 1.0; this.card(s, p, xx, yy, 6.05, .85); s.addShape(p.ShapeType.ellipse, { x: xx + .22, y: yy + .17, w: .5, h: .5, fill: { color: T.acc[i % 8] }, line: { color: T.acc[i % 8] } }); s.addText(String(i + 1), { x: xx + .22, y: yy + .17, w: .5, h: .5, fontSize: 16, bold: true, color: 'FFFFFF', align: 'center', valign: 'middle', fontFace: 'Calibri' }); s.addText(pgCut(t, 38), { x: xx + .95, y: yy + .1, w: 4.9, h: .65, fontSize: 20, bold: true, color: T.ink, valign: 'middle', fontFace: 'Calibri' }) }); if (!it.length) s.addText('Add slides to build your agenda.', { x: .9, y: 2, w: 10, h: .6, fontSize: 20, color: T.mut, fontFace: 'Calibri' }) } });
+                P.push({ id: 'closing', t: 'Thank you', notes: 'Thank the audience and invite questions.', fn(s, p) { s.background = { color: T.head }; s.addShape(p.ShapeType.rect, { x: 0, y: 0, w: .35, h: 7.5, fill: { color: T.acc[0] }, line: { color: T.acc[0] } }); s.addText('Thank you', { x: .9, y: 2.2, w: 11.5, h: 1.4, fontSize: 64, bold: true, color: 'FFFFFF', fontFace: 'Calibri' }); s.addText('Questions?', { x: .9, y: 3.7, w: 11.5, h: .8, fontSize: 32, color: T.acc[1], fontFace: 'Calibri' }); if (PS.author) s.addText(PS.author, { x: .9, y: 4.8, w: 11, h: .5, fontSize: 20, color: 'D9DDF2', fontFace: 'Calibri' }); T.acc.slice(0, 5).forEach((c, i) => s.addShape(p.ShapeType.ellipse, { x: .9 + i * .55, y: 5.6, w: .38, h: .38, fill: { color: c }, line: { color: c } })); s.addText('Created with InsightFlow', { x: .9, y: 6.7, w: 6, h: .4, fontSize: 14, color: 'B7BEE0', fontFace: 'Calibri' }) } });
+                PS.custom.forEach(c => P.push({ id: c.id, custom: 1, t: c.title || 'Custom slide', notes: c.text || '', fn(s, p) { this.base(s, p, c.title || 'Custom slide'); this.card(s, p, .5, 1.45, 12.3, 5.3); const lines = String(c.text || '').split('\n').map(x => x.trim()).filter(Boolean); s.addText(lines.length ? lines.map(x => ({ text: x, options: { bullet: { code: '25CF', color: T.acc[1] }, breakLine: true, paraSpaceAfter: 14 } })) : 'Write your points in the "Your own slides" box above.', { x: .9, y: 1.7, w: 11.5, h: 4.8, fontSize: 22, color: T.ink, fontFace: 'Calibri', valign: 'top' }) } }));
+                /* shared drawing helpers */
+                const H = {
+                    base(s, p, title) { s.background = { color: T.bg }; s.addText(title, { x: .5, y: .3, w: 12.3, h: .7, fontSize: 30, bold: true, color: T.ink, fontFace: 'Calibri', fit: 'shrink' }); s.addShape(p.ShapeType.rect, { x: .5, y: 1.05, w: 1.3, h: .07, fill: { color: T.acc[0] }, line: { color: T.acc[0] } }); s.addText(PS.footer || `InsightFlow · ${pgCut(PS.title || title0, 40)}`, { x: .5, y: 7.0, w: 8, h: .3, fontSize: 10, color: T.mut, fontFace: 'Calibri' }); if (PS.nums) s.slideNumber = { x: 12.3, y: 7.0, fontSize: 10, color: T.mut, fontFace: 'Calibri' } },
+                    card(s, p, x, y, w, h) { s.addShape(p.ShapeType.roundRect, { x, y, w, h, rectRadius: .12, fill: { color: T.panel }, line: { color: T.line, width: .75 }, shadow: T.dark ? undefined : { type: 'outer', blur: 6, offset: 2, angle: 90, color: '000000', opacity: .1 } }) },
+                    ch(o2) { return Object.assign({ catAxisLabelColor: T.mut, valAxisLabelColor: T.mut, catAxisLabelFontSize: 11, valAxisLabelFontSize: 11, valGridLine: { color: T.line, size: .5 }, catGridLine: { style: 'none' }, valAxisLabelFormatCode: '#,##0', catAxisLabelFontFace: 'Calibri', valAxisLabelFontFace: 'Calibri' }, o2) }
+                }, title0 = title;
+                P.forEach(q => { q.base = H.base; q.card = H.card; q.ch = H.ch });
+                return P
+            }
+            /* ================= PREVIEW ENGINE: draws the very same slide code as HTML, so what you see is what you export ================= */
+            const PV = { ShapeType: { rect: 'rect', roundRect: 'roundRect', ellipse: 'ellipse' }, charts: { BAR: 'bar', LINE: 'line', DOUGHNUT: 'doughnut', SCATTER: 'scatter' } };
+            class PVS { constructor() { this.ops = []; this.background = null; this.slideNumber = null; this.notes = '' } addText(t, o) { this.ops.push(['t', t, o || {}]); return this } addShape(k, o) { this.ops.push(['s', k, o || {}]); return this } addChart(k, d, o) { this.ops.push(['c', k, d, o || {}]); return this } addTable(r, o) { this.ops.push(['b', r, o || {}]); return this } addNotes(n) { this.notes = n } }
+            const pgPx = pt => pt * 100 / 72, pgHx = c => c ? '#' + c : 'transparent', pgFont = f => `'${f || 'Calibri'}','Carlito','Segoe UI',Arial,sans-serif`;
+            const pgNice = (mx, mn) => { const l0 = mn < 0 ? mn : 0, raw = ((mx - l0) || 1) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p, step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p, lo = l0 < 0 ? Math.floor(l0 / step) * step : 0; let top = Math.ceil(mx / step) * step; if (top - mx < step * .05) top += step; return { top, step, lo } };
+            const pgNum = v => Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : String(+v.toFixed(2));
+            function pgChartSVG(kind, data, o, W, H) {
+                const colors = o.chartColors && o.chartColors.length ? o.chartColors : ['4F81BD'], col = i => '#' + colors[i % colors.length], lab = '#' + (o.catAxisLabelColor || '666666'), vlab = '#' + (o.valAxisLabelColor || '666666'), grid = '#' + ((o.valGridLine || {}).color || 'DDDDDD'), fc = pgPx(o.catAxisLabelFontSize || 11), fv = pgPx(o.valAxisLabelFontSize || 11), ff = pgFont(o.catAxisLabelFontFace), T = (x, y, s, sz, c, a, w) => `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${sz.toFixed(1)}" fill="${c}"${a ? ` text-anchor="${a}"` : ''}${w ? ` font-weight="${w}"` : ''}>${esc(s)}</text>`;
+                let s = '';
+                if (kind == 'bar') {
+                    const horiz = o.barDir == 'bar', ser = data[0], vs = ser.values, n = vs.length, lo0 = o.valAxisMinVal != null ? o.valAxisMinVal : Math.min(0, ...vs), nz = pgNice(Math.max(...vs, 1e-9), lo0), L = horiz ? 130 : 70, B = horiz ? 40 : 52, Tp = 20, R = horiz ? 64 : 20, pw = W - L - R, ph = H - B - Tp, perPoint = colors.length > 1 && data.length == 1;
+                    for (let v = nz.lo; v <= nz.top + nz.step / 1e3; v += nz.step) { if (horiz) { const x = L + (v - nz.lo) / (nz.top - nz.lo) * pw; s += `<line x1="${x}" x2="${x}" y1="${Tp}" y2="${Tp + ph}" stroke="${grid}"/>` + T(x, Tp + ph + 22, pgNum(v), fv, vlab, 'middle') } else { const y = Tp + ph - (v - nz.lo) / (nz.top - nz.lo) * ph; s += `<line x1="${L}" x2="${L + pw}" y1="${y}" y2="${y}" stroke="${grid}"/>` + T(L - 8, y + 4, pgNum(v), fv, vlab, 'end') } }
+                    vs.forEach((v, i) => { const c = col(perPoint ? i : 0), lbl = pgCut(ser.labels[i], horiz ? 18 : 12); if (horiz) { const sl = ph / n, yy = Tp + ph - (i + 1) * sl + sl * .2, bw = (Math.max(v, nz.lo) - nz.lo) / (nz.top - nz.lo) * pw; s += `<rect x="${L}" y="${yy}" width="${bw}" height="${sl * .6}" fill="${c}"/>` + T(L - 8, yy + sl * .3 + 4, lbl, fc, lab, 'end') + (o.showValue ? T(L + bw + 6, yy + sl * .3 + 4, pgNum(v), pgPx(o.dataLabelFontSize || 10), '#' + (o.dataLabelColor || '333333')) : '') } else { const sl = pw / n, bx = L + i * sl + sl * .2, bh = (Math.max(v, nz.lo) - nz.lo) / (nz.top - nz.lo) * ph; s += `<rect x="${bx}" y="${Tp + ph - bh}" width="${sl * .6}" height="${bh}" fill="${c}"/>` + T(bx + sl * .3, Tp + ph + 22, lbl, fc, lab, 'middle') + (o.showValue ? T(bx + sl * .3, Tp + ph - bh - 6, pgNum(v), pgPx(o.dataLabelFontSize || 10), '#' + (o.dataLabelColor || '333333'), 'middle') : '') } })
+                } else if (kind == 'line') {
+                    const labs = data[0].labels, n = labs.length, all = data.flatMap(d => d.values.filter(v => v != null)), nz = pgNice(Math.max(...all, 1e-9), Math.min(0, ...all)), L = 70, B = o.showLegend ? 76 : 46, Tp = 20, R = 22, pw = W - L - R, ph = H - B - Tp, X = i => L + (n == 1 ? pw / 2 : pw * i / (n - 1)), Y = v => Tp + ph - (v - nz.lo) / (nz.top - nz.lo) * ph, st = Math.ceil(n / 12), dash = { dash: '12 8', sysDot: '3 6', sysDash: '8 6' };
+                    for (let v = nz.lo; v <= nz.top + nz.step / 1e3; v += nz.step) s += `<line x1="${L}" x2="${L + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="${grid}"/>` + T(L - 8, Y(v) + 4, pgNum(v), fv, vlab, 'end');
+                    labs.forEach((l, i) => { if ((n - 1 - i) % st == 0) s += T(X(i), Tp + ph + 22, l, fc, lab, 'middle') });
+                    data.forEach((d, k) => { let seg = ''; d.values.forEach((v, i) => { if (v == null) { seg += ' '; return } seg += (seg.trim() == '' || seg.endsWith(' ') ? 'M' : 'L') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1) }); const dd = (o.lineDash || [])[k], lw = (o.lineSize || 2) * 1.39; s += `<path d="${seg.trim()}" fill="none" stroke="${col(k)}" stroke-width="${lw}" stroke-linejoin="round"${dd && dash[dd] ? ` stroke-dasharray="${dash[dd]}"` : ''}/>`; if (o.lineDataSymbolSize !== 0) d.values.forEach((v, i) => { if (v != null) s += `<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="${((o.lineDataSymbolSize || 7) * .7).toFixed(1)}" fill="${col(k)}"/>` }) });
+                    if (o.showLegend) { let lx = W / 2 - data.length * 80; data.forEach((d, k) => { s += `<line x1="${lx}" x2="${lx + 26}" y1="${H - 18}" y2="${H - 18}" stroke="${col(k)}" stroke-width="3"${(o.lineDash || [])[k] && dash[o.lineDash[k]] ? ` stroke-dasharray="${dash[o.lineDash[k]]}"` : ''}/>` + T(lx + 32, H - 13, d.name, pgPx(o.legendFontSize || 11), '#' + (o.legendColor || '666666')); lx += 160 }) }
+                } else if (kind == 'doughnut') {
+                    const ser = data[0], vs = ser.values, tot = vs.reduce((a, b) => a + b, 0) || 1, ly = o.showLegend ? 46 : 8, cx = W / 2, cy = (H - ly) / 2 + 4, r = Math.min(W, H - ly) / 2 - 8, hole = (o.holeSize || 50) / 100; let a0 = -Math.PI / 2;
+                    const arc = (r0, r1, A0, A1) => { A1 = Math.min(A1, A0 + 2 * Math.PI - .001); const l = A1 - A0 > Math.PI ? 1 : 0, p = (rr, a) => (cx + rr * Math.cos(a)).toFixed(1) + ' ' + (cy + rr * Math.sin(a)).toFixed(1); return `M${p(r1, A0)}A${r1} ${r1} 0 ${l} 1 ${p(r1, A1)}L${p(r0, A1)}A${r0} ${r0} 0 ${l} 0 ${p(r0, A0)}Z` };
+                    vs.forEach((v, i) => { const f = v / tot, a1 = a0 + f * 2 * Math.PI; if (f > 0) { s += `<path d="${arc(r * hole, r, a0, a1)}" fill="${col(i)}" stroke="#${(o.dataBorder || {}).color || 'FFFFFF'}" stroke-width="2"/>`; if (o.showPercent && f > .05) { const am = (a0 + a1) / 2, rm = r * (1 + hole) / 2; s += T(cx + rm * Math.cos(am), cy + rm * Math.sin(am) + 5, Math.round(f * 100) + '%', pgPx(o.dataLabelFontSize || 11), '#' + (o.dataLabelColor || 'FFFFFF'), 'middle') } } a0 = a1 });
+                    if (o.showLegend) { const items = ser.labels.map((l, i) => [l, i]), wid = items.map(x => String(x[0]).length * 8 + 34), tw = wid.reduce((a, b) => a + b, 0); let lx = Math.max(6, W / 2 - tw / 2); items.forEach((x, k) => { s += `<rect x="${lx}" y="${H - 26}" width="12" height="12" fill="${col(x[1])}"/>` + T(lx + 18, H - 15, x[0], pgPx(o.legendFontSize || 11), '#' + (o.legendColor || '666666')); lx += wid[k] }) }
+                } else if (kind == 'scatter') {
+                    const xs = data[0].values, ys = data[1].values, nx = pgNice(Math.max(...xs), Math.min(0, ...xs)), ny = pgNice(Math.max(...ys), Math.min(0, ...ys, o.valAxisMinVal != null ? o.valAxisMinVal : 0)), lo = o.valAxisMinVal != null ? o.valAxisMinVal : ny.lo, L = 76, B = 70, Tp = 20, R = 24, pw = W - L - R, ph = H - B - Tp, X = v => L + (v - nx.lo) / (nx.top - nx.lo) * pw, Y = v => Tp + ph - (v - lo) / (ny.top - lo) * ph;
+                    for (let v = lo; v <= ny.top + ny.step / 1e3; v += ny.step) s += `<line x1="${L}" x2="${L + pw}" y1="${Y(v)}" y2="${Y(v)}" stroke="${grid}"/>` + T(L - 8, Y(v) + 4, pgNum(v), fv, vlab, 'end');
+                    for (let v = nx.lo; v <= nx.top + nx.step / 1e3; v += nx.step) s += T(X(v), Tp + ph + 22, pgNum(v), fc, lab, 'middle');
+                    xs.forEach((x, i) => { s += `<circle cx="${X(x).toFixed(1)}" cy="${Y(ys[i]).toFixed(1)}" r="4.5" fill="${col(0)}" opacity=".85"/>` });
+                    if (o.catAxisTitle) s += T(L + pw / 2, H - 16, o.catAxisTitle, pgPx(o.catAxisTitleFontSize || 12), '#' + (o.catAxisTitleColor || '666666'), 'middle'); if (o.valAxisTitle) s += `<text transform="translate(18 ${Tp + ph / 2}) rotate(-90)" font-size="${pgPx(o.valAxisTitleFontSize || 12)}" fill="#${o.valAxisTitleColor || '666666'}" text-anchor="middle">${esc(o.valAxisTitle)}</text>`
+                }
+                return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="font-family:${ff}">${s}</svg>`
+            }
+            function pgSlideHTML(s, num) {
+                let h = '', bg = s.background && s.background.color ? pgHx(s.background.color) : '#FFFFFF';
+                const box = o => `left:${(o.x || 0) * 100}px;top:${(o.y || 0) * 100}px;width:${(o.w || 1) * 100}px;height:${(o.h || 1) * 100}px`;
+                s.ops.forEach(op => {
+                    if (op[0] == 's') { const k = op[1], o = op[2], f = o.fill && o.fill.color ? pgHx(o.fill.color) : 'transparent', ln = o.line && o.line.color ? `${Math.max(1, (o.line.width || 1) * 100 / 72)}px solid ${pgHx(o.line.color)}` : 'none', rad = k == 'ellipse' ? '50%' : k == 'roundRect' ? (o.rectRadius || .1) * 100 + 'px' : '0'; h += `<div style="position:absolute;${box(o)};background:${f};border:${ln};border-radius:${rad};box-sizing:border-box${o.shadow ? ';box-shadow:0 3px 9px rgba(0,0,0,.13)' : ''}"></div>` }
+                    else if (op[0] == 't') {
+                        const t = op[1], o = op[2]; let fs = o.fontSize || 18, W = (o.w || 1) * 100 - 20, Hh = (o.h || 1) * 100 - 10;
+                        const plain = typeof t == 'string' ? t : (t || []).map(r => r.text).join('\n');
+                        if (o.fit == 'shrink') { const need = f => { const cpl = Math.max(4, W / (pgPx(f) * .5)); return plain.split('\n').reduce((a, ln) => a + Math.max(1, Math.ceil(ln.length / cpl)), 0) * pgPx(f) * 1.2 }; while (need(fs) > Hh && fs > 9) fs *= .93 }
+                        const va = o.valign == 'middle' ? 'center' : o.valign == 'bottom' ? 'flex-end' : 'flex-start', ta = o.align || 'left';
+                        let body; if (typeof t == 'string') body = esc(t).replace(/\n/g, '<br>'); else body = (t || []).map(r => { const op2 = r.options || {}, b = op2.bullet; return b ? `<div style="display:flex;gap:.55em;margin-bottom:${pgPx(op2.paraSpaceAfter || 0)}px"><span style="color:${pgHx(b.color || o.color)};font-size:.8em;line-height:1.5">●</span><span>${esc(r.text)}</span></div>` : `<span>${esc(r.text)}</span>` }).join('');
+                        h += `<div style="position:absolute;${box(o)};display:flex;align-items:${va};padding:5px 10px;box-sizing:border-box;overflow:hidden"><div style="width:100%;font-family:${pgFont(o.fontFace)};font-size:${pgPx(fs)}px;line-height:1.2;font-weight:${o.bold ? 700 : 400};color:${pgHx(o.color || '000000')};text-align:${ta}${o.charSpacing ? `;letter-spacing:${pgPx(o.charSpacing)}px` : ''};word-wrap:break-word">${body}</div></div>`
+                    }
+                    else if (op[0] == 'c') { const o = op[3]; h += `<div style="position:absolute;${box(o)}">${pgChartSVG(op[1], op[2], o, Math.round((o.w || 1) * 100), Math.round((o.h || 1) * 100))}</div>` }
+                    else if (op[0] == 'b') {
+                        const rows = op[1], o = op[2], cw = o.colW || Array(rows[0].length).fill((o.w || 5) / rows[0].length), bd = o.border ? `${Math.max(1, (o.border.pt || .75) * 100 / 72)}px solid ${pgHx(o.border.color)}` : 'none', rh = (o.rowH || .4) * 100;
+                        h += `<table style="position:absolute;left:${(o.x || 0) * 100}px;top:${(o.y || 0) * 100}px;width:${cw.reduce((a, b) => a + b, 0) * 100}px;table-layout:fixed;border-collapse:collapse;font-family:${pgFont(o.fontFace)}"><colgroup>${cw.map(c => `<col style="width:${c * 100}px">`).join('')}</colgroup>${rows.map(r => `<tr style="height:${rh}px">${r.map(c => { const co = c.options || {}, f = co.fill && co.fill.color ? co.fill.color : o.fill && o.fill.color, fsz = co.fontSize || o.fontSize || 12; return `<td style="border:${bd};padding:2px 10px;vertical-align:middle;overflow:hidden;font-size:${pgPx(fsz)}px;font-weight:${co.bold ? 700 : 400};color:${pgHx(co.color || o.color || '000000')};text-align:${co.align || 'left'};${f ? `background:${pgHx(f)}` : ''}">${esc(c.text == null ? '' : String(c.text))}</td>` }).join('')}</tr>`).join('')}</table>`
+                    }
+                });
+                if (s.slideNumber && num) { const o = s.slideNumber; h += `<div style="position:absolute;left:${(o.x || 12) * 100}px;top:${(o.y || 7) * 100}px;width:60px;font-family:${pgFont(o.fontFace)};font-size:${pgPx(o.fontSize || 10)}px;color:${pgHx(o.color || '666666')};padding:5px 0">${num}</div>` }
+                return `<div class="pgstage" style="background:${bg}">${h}</div>`
+            }
+            /* ================= slide list management ================= */
+            function pgFinal(P) {
+                const byId = Object.fromEntries(P.map(q => [q.id, q])), nat = ['title', ...(byId.agenda ? ['agenda'] : []), ...P.filter(q => !['title', 'agenda', 'closing'].includes(q.id) && !q.custom).map(q => q.id), ...P.filter(q => q.custom).map(q => q.id), ...(byId.closing ? ['closing'] : [])].filter(id => byId[id]);
+                let ord = nat; if (PS.order && PS.order.length) { const keep = PS.order.filter(id => byId[id]), extra = nat.filter(id => !keep.includes(id)), ci = keep.indexOf('closing'); ord = ci >= 0 ? [...keep.slice(0, ci), ...extra, ...keep.slice(ci)] : [...keep, ...extra] }
+                const list = ord.map(id => ({ q: byId[id], on: !PS.off.includes(id) })); P.AG = list.filter(x => x.on && !['title', 'agenda', 'closing'].includes(x.q.id)).map(x => x.q.t); return { list, ids: ord }
+            }
+            const pgSig = () => D.name + '|' + D.cols.join(',');
+            const pgSaveKey = 'if_ppt'; const pgSave = () => { try { const { busy, msg, view, sig, ...r } = PS; localStorage.setItem(pgSaveKey, JSON.stringify(r)) } catch (e) { } };
+            try { const sv = JSON.parse(localStorage.getItem(pgSaveKey) || 'null'); if (sv) Object.assign(PS, sv) } catch (e) { }
+            if (PS.theme != 'custom' && !PT[PS.theme]) PS.theme = 'slate';['order', 'off', 'custom'].forEach(k => { if (!Array.isArray(PS[k])) PS[k] = [] });
+            function pgSyncSettings() {
+                const q = s => document.querySelector(s), set = (sel, v) => { const e = q(sel); if (e && document.activeElement !== e) e.value = v == null ? '' : v };
+                set('[data-pgtheme]', PS.theme); pgThemesRender();['title', 'sub', 'author', 'footer'].forEach(k => set(`[data-pgs="${k}"]`, PS[k]));
+                const nc = q('[data-pgc="notes"]'), nn = q('[data-pgc="nums"]'); if (nc) nc.checked = !!PS.notes; if (nn) nn.checked = !!PS.nums;
+                if (PS.sig != pgSig()) { PS.sig = pgSig(); const N = cols('numeric'), C = cols('categorical'), o = (arr, v) => arr.map(([a, b]) => `<option value="${esc(a)}"${a == v ? ' selected' : ''}>${esc(b)}</option>`).join(''); const me = q('[data-pgs="metric"]'), be = q('[data-pgs="by"]'); if (me) me.innerHTML = o([['', 'Automatic'], ...N.map(c => [c, c])], PS.metric); if (be) be.innerHTML = o([['', 'Automatic'], ...C.map(c => [c, c])], PS.by) }
+            }
+            function pgCustRender() {
+                const box = document.getElementById('pgCust'); if (!box) return;
+                box.innerHTML = PS.custom.length ? `<div class="card" style="margin-bottom:16px"><h2>Your own slides</h2>${PS.custom.map(c => `<div class="pgcu"><input data-pgcf="${c.id}:title" value="${esc(c.title || '')}" placeholder="Slide title"><textarea data-pgcf="${c.id}:text" rows="3" placeholder="One point per line">${esc(c.text || '')}</textarea><button data-pga="delc" data-id="${c.id}" title="Delete slide">🗑</button></div>`).join('')}</div>` : ''
+            }
+            let PGF = null;
+            const pgScale = () => document.querySelectorAll('.pgth').forEach(t => { const k = t.clientWidth / 1333; if (k) t.firstElementChild.style.transform = 'scale(' + k + ')' });
+            window.addEventListener('resize', pgScale);
+            function pgRender() {
+                const box = $('#pg'); if (!box || !D || !$('#p-pptgen').classList.contains('on')) return; pgSyncSettings();
+                let F; try { F = pgFinal(PGF0 = pgPlan()) } catch (e) { box.innerHTML = `<div class="card"><h2>Could not prepare the slides</h2><p class="sub">${esc(e.message)}</p></div>`; return }
+                PGF = F; const on = F.list.filter(x => x.on).length; let k = 0;
+                const cards = F.list.map((x, i) => { const num = x.on ? ++k : 0; let th; try { const s = new PVS(); x.q.fn(s, PV); th = pgSlideHTML(s, num) } catch (e) { th = `<div class="pgstage" style="background:#fff;color:#c00;padding:30px;font-size:30px">Preview not available</div>` } return `<div class="pgcard${x.on ? '' : ' off'}"><div class="pgth" data-pga="open" data-i="${i}" title="Click to enlarge"><div class="pgsc">${th}</div>${x.on ? '' : '<span class="pgbadge">Not included</span>'}</div><div class="pgmeta"><span class="pgnum">${x.on ? num : '–'}</span><span class="pgtt">${esc(x.q.t)}</span><label title="Include in the presentation"><input type="checkbox" data-pga="inc" data-id="${x.q.id}"${x.on ? ' checked' : ''}> include</label><button data-pga="up" data-id="${x.q.id}" title="Move earlier">↑</button><button data-pga="down" data-id="${x.q.id}" title="Move later">↓</button></div></div>` }).join('');
+                box.innerHTML = `<div class="card"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center"><h2 style="margin:0">${on} of ${F.list.length} slides will be created</h2><button class="btn" data-pga="show" style="background:#fff;color:var(--pri);border:1px solid var(--line)">▶ Preview slideshow</button></div><p class="sub">This is a live preview of your presentation. Click a slide to enlarge it, untick slides you don’t need, and move them with ↑ ↓. All charts are real PowerPoint charts, so you can still edit them after downloading.</p>${PS.msg ? `<div class="fcnote" style="margin:8px 0;background:var(--soft,#F3EAFB);border-radius:10px;padding:10px 14px">${esc(PS.msg)}</div>` : ''}<div class="pggrid">${cards}</div></div>`;
+                pgScale(); const b = document.querySelector('[data-pg="gen"]'); if (b) { b.disabled = PS.busy; b.textContent = PS.busy ? 'Working…' : '⬇ Generate PowerPoint' }
+                if (PS.view >= 0) pgModal()
+            }
+            let PGF0 = null;
+            function pgModal() {
+                let m = document.getElementById('pgModal'); if (!PGF || PS.view < 0) { if (m) m.style.display = 'none'; return }
+                if (!m) { m = document.createElement('div'); m.id = 'pgModal'; document.body.appendChild(m) }
+                const i = Math.max(0, Math.min(PGF.list.length - 1, PS.view)), x = PGF.list[i], k = PGF.list.slice(0, i + 1).filter(z => z.on).length, wmax = Math.min(window.innerWidth * .92, (window.innerHeight - 200) * 16 / 9), sc = wmax / 1333; let th;
+                try { const s = new PVS(); x.q.fn(s, PV); th = pgSlideHTML(s, x.on ? k : 0) } catch (e) { th = '<div class="pgstage"></div>' }
+                m.style.display = 'flex'; m.innerHTML = `<div class="pgmx" data-pga="close"></div><div class="pgmb"><div class="pgmtop"><span><b>${i + 1} / ${PGF.list.length}</b> · ${esc(x.q.t)}${x.on ? '' : ' · <i>not included</i>'}</span><button data-pga="close">✕ Close</button></div><div style="display:flex;align-items:center;gap:14px"><button class="pgnav" data-pga="prev"${i == 0 ? ' disabled' : ''}>‹</button><div style="width:${wmax}px;height:${wmax * 750 / 1333}px;position:relative;box-shadow:0 10px 40px rgba(0,0,0,.5);border-radius:8px;overflow:hidden"><div style="transform:scale(${sc});transform-origin:0 0;width:1333px;height:750px;position:absolute;left:0;top:0">${th}</div></div><button class="pgnav" data-pga="next"${i == PGF.list.length - 1 ? ' disabled' : ''}>›</button></div>${PS.notes && x.q.notes ? `<div class="pgnotes"><b>Speaker notes:</b> ${esc(x.q.notes)}</div>` : ''}<div class="pghint">← → to move · Esc to close</div></div>`
+            }
+            /* ================= generate ================= */
+            async function pgGenerate() {
+                if (PS.busy) return; PS.busy = true; PS.msg = 'Building your presentation…'; pgRender();
+                try {
+                    await pgLoad(); const p = new window.PptxGenJS(); p.layout = 'LAYOUT_WIDE'; p.title = PS.title || 'InsightFlow analysis'; p.author = PS.author || 'InsightFlow'; p.company = 'InsightFlow';
+                    const F = pgFinal(pgPlan()), inc = F.list.filter(x => x.on); if (!inc.length) throw new Error('Tick at least one slide to include.');
+                    inc.forEach(x => { const s = p.addSlide(); x.q.fn(s, p); if (PS.notes) s.addNotes(x.q.notes || '') });
+                    await p.writeFile({ fileName: 'InsightFlow_' + D.name.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_') + '.pptx' }); PS.msg = `Done! Your PowerPoint (${inc.length} slides) was downloaded.`; toast('PowerPoint downloaded')
+                } catch (e) { PS.msg = 'Could not create the PowerPoint: ' + e.message }
+                PS.busy = false; pgRender()
+            }
+            const pgCss = document.createElement('style'); pgCss.textContent = `.pgset{margin-bottom:16px}.pgsg{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:12px}.pgf{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:13px;color:var(--mut)}.pgset input[type=text],.pgset select,.pgcu input,.pgcu textarea{border:1px solid var(--line);border-radius:8px;padding:7px 9px;background:#fff;font-family:inherit;font-size:14px;color:var(--ink);width:100%;box-sizing:border-box}.pgrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.pgrow label{display:flex;gap:6px;align-items:center;font-weight:600}.pgtgh{font-weight:700;font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;margin:10px 0 6px}.pgtg{display:flex;flex-wrap:wrap;gap:10px}.pgtile{width:116px;border:2px solid var(--line)!important;border-radius:12px!important;padding:6px!important;background:#fff;cursor:pointer;text-align:left}.pgtile.on{border-color:var(--pri)!important;box-shadow:0 0 0 2px var(--pri) inset}.pgsw{height:48px;border-radius:8px;position:relative;overflow:hidden}.pgsw i{position:absolute;left:0;top:0;bottom:0;width:30%}.pgsw b{position:absolute;left:38%;right:6%;top:8px;height:13px;border-radius:4px}.pgsw span{position:absolute;left:38%;bottom:7px;display:flex;gap:4px}.pgsw em{display:block;width:11px;height:11px;border-radius:50%}.pgtn{font-size:12px;font-weight:700;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#pgCC{display:none;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:16px}.pgbtn,.pgcard button,.pgcu button,#pgModal button{background:#fff;color:var(--pri);border:1px solid var(--line);border-radius:10px;padding:6px 12px;font-weight:600;cursor:pointer;font-family:inherit}.pgcu{display:grid;grid-template-columns:1fr 2fr auto;gap:10px;margin-bottom:10px;align-items:start}.pggrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;margin-top:12px}.pgcard{border:1px solid var(--line);border-radius:14px;padding:10px;background:#fff}.pgcard.off{opacity:.55}.pgth{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:8px;cursor:zoom-in;box-shadow:0 2px 8px rgba(0,0,0,.15)}.pgsc{width:1333px;height:750px;transform-origin:0 0;position:absolute;left:0;top:0}.pgstage{position:relative;width:1333px;height:750px;overflow:hidden}.pgbadge{position:absolute;left:8px;top:8px;background:#222;color:#fff;font-size:11px;border-radius:8px;padding:2px 8px}.pgmeta{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}.pgnum{width:24px;height:24px;border-radius:50%;background:var(--pri);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;flex:none}.pgtt{flex:1;font-weight:700;min-width:80px}.pgmeta label{font-size:12px;color:var(--mut);display:flex;gap:4px;align-items:center}.pgmeta button{padding:2px 8px!important}#pgModal{position:fixed;inset:0;z-index:99999;display:none;align-items:center;justify-content:center}.pgmx{position:absolute;inset:0;background:rgba(8,8,25,.82)}.pgmb{position:relative;display:flex;flex-direction:column;gap:12px;align-items:center;max-width:98vw}.pgmtop{display:flex;justify-content:space-between;width:100%;color:#fff;align-items:center}.pgnav{font-size:30px!important;padding:4px 16px!important}.pgnotes{max-width:900px;color:#E8E6FF;background:rgba(255,255,255,.1);border-radius:10px;padding:10px 14px;font-size:14px}.pghint{color:#B9B6E6;font-size:12px}`; document.head.appendChild(pgCss);
+            document.addEventListener('click', e => {
+                if (e.target.closest('[data-go="pptgen"]')) { PS.msg = ''; pgCustRender(); pgRender(); return }
+                if (e.target.closest('[data-pg="gen"]')) { pgGenerate(); return }
+                const a = e.target.closest('[data-pga]'); if (!a) return; const act = a.dataset.pga, id = a.dataset.id;
+                if (act == 'inc') return; /* handled on change */
+                if (act == 'open') { PS.view = +a.dataset.i; return pgModal() }
+                if (act == 'show') { const i = PGF.list.findIndex(x => x.on); PS.view = Math.max(0, i); return pgModal() }
+                if (act == 'close') { PS.view = -1; return pgModal() }
+                if (act == 'prev') { PS.view = Math.max(0, PS.view - 1); return pgModal() }
+                if (act == 'next') { PS.view = Math.min(PGF.list.length - 1, PS.view + 1); return pgModal() }
+                if (act == 'up' || act == 'down') { const ids = PGF.ids.slice(), i = ids.indexOf(id), j = act == 'up' ? i - 1 : i + 1; if (i < 0 || j < 0 || j >= ids.length) return;[ids[i], ids[j]] = [ids[j], ids[i]]; PS.order = ids; pgSave(); return pgRender() }
+                if (act == 'addc') { PS.custom.push({ id: 'c' + Date.now().toString(36), title: 'My slide', text: 'First point\nSecond point' }); pgSave(); pgCustRender(); return pgRender() }
+                if (act == 'delc') { PS.custom = PS.custom.filter(c => c.id != id); PS.off = PS.off.filter(x => x != id); PS.order = PS.order.filter(x => x != id); pgSave(); pgCustRender(); return pgRender() }
+                if (act == 'reset') { Object.assign(PS, { title: '', sub: '', author: '', footer: '', metric: '', by: '', notes: true, nums: true, order: [], off: [], custom: [] }); pgSave(); pgCustRender(); PS.sig = ''; return pgRender() }
+            });
+            document.addEventListener('change', e => {
+                const d = e.target.dataset || {};
+                if (d.pgtheme != null) { PS.theme = e.target.value; PS.msg = ''; pgSave(); return pgRender() }
+                if (d.pgs) { PS[d.pgs] = e.target.value; pgSave(); return pgRender() }
+                if (d.pgc) { PS[d.pgc] = e.target.checked; pgSave(); return pgRender() }
+                if (d.pga == 'inc') { const id = d.id; PS.off = e.target.checked ? PS.off.filter(x => x != id) : [...PS.off, id]; pgSave(); return pgRender() }
+                if (d.pgcf) { const [id, key] = d.pgcf.split(':'), c = PS.custom.find(x => x.id == id); if (c) { c[key] = e.target.value; pgSave(); pgRender() } }
+            });
+            document.addEventListener('keydown', e => { if (PS.view < 0 || !PGF) return; if (e.key == 'Escape') { PS.view = -1; pgModal() } else if (e.key == 'ArrowRight') { PS.view = Math.min(PGF.list.length - 1, PS.view + 1); pgModal() } else if (e.key == 'ArrowLeft') { PS.view = Math.max(0, PS.view - 1); pgModal() } });
+            const pgThemeName = k => k == 'custom' ? 'Custom colours…' : PT[k].n;
+            document.querySelector('[data-pgtheme]').innerHTML = [...Object.entries(PGG), ['Your own', ['custom']]].map(([g, ks]) => `<optgroup label="${g}">${ks.map(k => `<option value="${k}">${esc(pgThemeName(k))}</option>`).join('')}</optgroup>`).join('');
+            const pgTile = (k, th) => `<button class="pgtile${PS.theme == k ? ' on' : ''}" data-pgt="${k}" title="${esc(th.n)}"><div class="pgsw" style="background:#${th.bg}"><i style="background:#${th.head}"></i><b style="background:#${th.panel}"></b><span>${th.acc.slice(0, 4).map(c => `<em style="background:#${c}"></em>`).join('')}</span></div><div class="pgtn">${esc(th.n)}</div></button>`;
+            function pgThemesRender() {
+                const box = document.getElementById('pgThemes'); if (!box) return;
+                box.innerHTML = `<div class="card pgset"><h2 style="margin:0 0 8px">Themes <small style="font-weight:400;color:var(--mut)">(${Object.keys(PT).length + 1} to choose from)</small></h2>${[...Object.entries(PGG), ['Your own', ['custom']]].map(([g, ks]) => `<div class="pgtgh">${g}</div><div class="pgtg">${ks.map(k => pgTile(k, k == 'custom' ? pgCustomTheme() : PT[k])).join('')}</div>`).join('')}</div>`;
+                const cc = document.getElementById('pgCC'); if (cc) { cc.style.display = PS.theme == 'custom' ? 'flex' : 'none'; if (!cc.innerHTML) cc.innerHTML = [['bg', 'Background'], ['card', 'Cards'], ['ink', 'Text'], ['head', 'Title slide'], ['a0', 'Accent 1'], ['a1', 'Accent 2'], ['a2', 'Accent 3'], ['a3', 'Accent 4'], ['a4', 'Accent 5']].map(([k, l]) => `<label style="display:flex;gap:8px;align-items:center;font-weight:600">${l}<input type="color" data-pgcc="${k}" style="width:44px;height:34px;border:1px solid var(--line);border-radius:8px;padding:2px;background:#fff;cursor:pointer"></label>`).join(''); cc.querySelectorAll('[data-pgcc]').forEach(i => { if (document.activeElement !== i) i.value = PS.cc[i.dataset.pgcc] }) }
+            }
+            let PGTM = null;
+            document.addEventListener('click', e => { const t = e.target.closest('[data-pgt]'); if (t) { PS.theme = t.dataset.pgt; PS.msg = ''; pgSave(); pgRender() } const r = e.target.closest('[data-pga="rand"]'); if (r) { const ks = Object.keys(PT).filter(k => k != PS.theme); PS.theme = ks[Math.floor(Math.random() * ks.length)]; pgSave(); pgRender() } });
+            document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.pgcc; if (k) { PS.cc[k] = e.target.value; PS.theme = 'custom'; pgSave(); clearTimeout(PGTM); PGTM = setTimeout(pgRender, 150) } });
+            pgCustRender(); pgSyncSettings();
+            { const prevFO = fillOther; fillOther = function () { prevFO(); pgRender() } }
+        })();
+    </script>
+
+    <!-- ===================================================================
+     INSIGHTFLOW AI-POWERED QUESTIONS (browser part)
+     1) Add ai_routes.py next to server.py and add the two lines shown in the instructions to server.py.
+     2) Set the ANTHROPIC_API_KEY environment variable on the server.
+     3) Paste this whole block into insightflow_ui.html, right BEFORE the closing </body> tag.
+     If the AI is not set up, nothing changes: the built-in engine answers every question as before.
+     =================================================================== -->
+    <script>
+        (function () {
+            /* ===== AI-POWERED QUESTIONS: AI plans harder questions, a safe local engine runs the plan, the built-in engine is the fallback ===== */
+            const AI = { enabled: false, narrate: true, mode: 'auto', q: Promise.resolve() };
+            try { const m = localStorage.getItem('if_ai_mode'); if (['auto', 'ai', 'rules'].includes(m)) AI.mode = m } catch (e) { }
+            const SPLIT = /[?.]\s+|\s+and\s+(?=(?:show|which|what|how|find|compare|give|list|tell|who|is|are|create|generate|plot|draw)\b)/i;
+            const aiPost = (url, body) => { const ac = new AbortController(), t = setTimeout(() => ac.abort(), 45000); return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'AI request failed'); return j }).finally(() => clearTimeout(t)) };
+            function aiStatus() { return fetch('/api/ai/status').then(r => r.ok ? r.json() : { enabled: false }).catch(() => ({ enabled: false })).then(j => { AI.enabled = !!j.enabled; AI.narrate = j.narrate !== false; aiBar() }) }
+            function aiBar() {
+                const st = document.getElementById('aiSt'), sl = document.querySelector('[data-aimode]'); if (!st) return;
+                st.className = 'badge ' + (AI.enabled ? 'ok' : 'pr'); st.textContent = AI.enabled ? '🤖 AI ready' : '⚪ AI off (built-in engine in use)'; if (sl) sl.value = AI.mode
+            }
+            /* what the AI is allowed to see: column names, roles, a few example values and summary numbers. Never raw rows. */
+            function aiProfile() {
+                const rs = R(), cs = D.cols.slice(0, 60).map(c => {
+                    const role = D.T[c], o = { name: c, role };
+                    if (role == 'numeric') { const v = vals(rs, c); if (v.length) { o.min = mn1(v); o.max = mx1(v); o.mean = +avg(v).toFixed(2) } }
+                    else if (role == 'date') { const v = rs.map(r => r[c]).filter(x => x != null); if (v.length) { o.from = new Date(mn1(v)).toISOString().slice(0, 10); o.to = new Date(mx1(v)).toISOString().slice(0, 10) } }
+                    else if (role == 'categorical') { const m = new Map(); rs.forEach(r => { const x = r[c]; if (x != null) m.set(x, (m.get(x) || 0) + 1) }); o.distinct = m.size; o.top = [...m].sort((a, b) => b[1] - a[1]).slice(0, 12).map(x => String(x[0]).slice(0, 40)) }
+                    return o
+                }); return { dataset: D.name, rows: rs.length, columns: cs }
+            }
+            /* which questions go to the AI in Auto mode */
+            function aiHard(q) {
+                const s = q.toLowerCase(), N = cols('numeric'), C = cols('categorical'), Dt = cols('date');
+                if (/\b(19|20)\d\d\b|\bq[1-4]\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/.test(s)) return true;
+                if (/\b(only|excluding|exclude|except|without|where|above|below|over|under|greater|less than|more than|at least|at most|between)\b/.test(s)) return true;
+                if (/\b(vs|versus|compared|growth|grew|change|changed|increase|decrease|decline|drop|dropped|rise|rate|ratio|margin|percentage|percent|per\s+\w+|contribut|difference|gap)\b|%/.test(s)) return true;
+                if (/\b(why|reason|cause|driver|explain|recommend|should|insight|improve|predict|what if)\b/.test(s)) return true;
+                if (/\bby\s+\S+\s+(and|&)\s+\S+/.test(s) || /\bby\s+\S+\s*,\s*\S+/.test(s)) return true;
+                if (s.split(/\s+/).length > 14) return true;
+                if (!match(s, N) && !match(s, C) && !match(s, Dt)) return true;
+                return false
+            }
+            /* ---- the safe engine: runs a validated plan with a fixed set of operations, never code ---- */
+            const aiCol = n => { if (n == null) return null; const s = String(n).trim().toLowerCase(); return D.cols.find(c => c == n) || D.cols.find(c => c.toLowerCase() == s) || null };
+            const aiRange = v => { v = String(v).trim(); let m; if (m = v.match(/^(\d{4})$/)) return [Date.UTC(+m[1], 0, 1), Date.UTC(+m[1] + 1, 0, 1) - 1]; if (m = v.match(/^(\d{4})-Q([1-4])$/i)) return [Date.UTC(+m[1], (+m[2] - 1) * 3, 1), Date.UTC(+m[1], +m[2] * 3, 1) - 1]; if (m = v.match(/^(\d{4})-(\d{1,2})$/)) return [Date.UTC(+m[1], +m[2] - 1, 1), Date.UTC(+m[1], +m[2], 1) - 1]; if (m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)) return [Date.UTC(+m[1], +m[2] - 1, +m[3]), Date.UTC(+m[1], +m[2] - 1, +m[3] + 1) - 1]; return null };
+            const aiBucket = (t, g) => { const d = new Date(t), y = d.getUTCFullYear(), m = d.getUTCMonth() + 1, p = n => String(n).padStart(2, '0'); if (g == 'Y') return '' + y; if (g == 'Q') return y + '-Q' + Math.ceil(m / 3); if (g == 'D') return y + '-' + p(m) + '-' + p(d.getUTCDate()); if (g == 'W') { const s = new Date(Date.UTC(y, m - 1, d.getUTCDate() - (d.getUTCDay() + 6) % 7)); return s.getUTCFullYear() + '-' + p(s.getUTCMonth() + 1) + '-' + p(s.getUTCDate()) } return y + '-' + p(m) };
+            const OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'contains', 'between'], AGS = ['sum', 'mean', 'median', 'min', 'max', 'count'];
+            function aiPred(f) {
+                const c = f.col, role = D.T[c], op = f.op, v = f.value, L = s => String(s).toLowerCase();
+                if (role == 'date') { const a = aiRange(Array.isArray(v) ? v[0] : v), b = Array.isArray(v) && v[1] != null ? aiRange(v[1]) : a; if (!a || !b) throw new Error('bad date filter'); return r => { const t = r[c]; if (t == null) return false; switch (op) { case 'eq': return t >= a[0] && t <= a[1]; case 'ne': return !(t >= a[0] && t <= a[1]); case 'gte': return t >= a[0]; case 'gt': return t > a[1]; case 'lte': return t <= a[1]; case 'lt': return t < a[0]; case 'between': return t >= a[0] && t <= b[1]; default: throw new Error('bad date operator') } } }
+                if (role == 'numeric') { const arr = Array.isArray(v) ? v.map(Number) : [+v]; if (arr.some(isNaN)) throw new Error('bad number'); return r => { const x = r[c]; if (x == null || isNaN(x)) return false; switch (op) { case 'eq': return x == arr[0]; case 'ne': return x != arr[0]; case 'gt': return x > arr[0]; case 'gte': return x >= arr[0]; case 'lt': return x < arr[0]; case 'lte': return x <= arr[0]; case 'in': return arr.includes(+x); case 'between': return x >= arr[0] && x <= arr[1]; default: throw new Error('bad number operator') } } }
+                return r => { const x = r[c]; if (x == null) return false; switch (op) { case 'eq': return L(x) == L(v); case 'ne': return L(x) != L(v); case 'in': return (Array.isArray(v) ? v : [v]).map(L).includes(L(x)); case 'contains': return L(x).includes(L(v)); default: throw new Error('bad text operator') } }
+            }
+            function aiValidate(p) {
+                if (!p || typeof p != 'object') throw new Error('empty plan');
+                if (p.op == 'cannot') return { op: 'cannot', reason: String(p.reason || 'This dataset cannot answer that.').slice(0, 300) };
+                if (p.op == 'correlation') { const a = aiCol(p.pair && p.pair[0]), b = aiCol(p.pair && p.pair[1]); if (!a || !b || a == b || D.T[a] != 'numeric' || D.T[b] != 'numeric') throw new Error('bad correlation pair'); return { op: 'correlation', pair: [a, b], title: String(p.title || '') } }
+                if (p.op != 'query') throw new Error('unknown operation');
+                const metric = p.metric == null ? null : aiCol(p.metric), metric2 = p.metric2 == null ? null : aiCol(p.metric2);
+                if (p.metric != null && (!metric || D.T[metric] != 'numeric')) throw new Error('unknown measure'); if (p.metric2 != null && (!metric2 || D.T[metric2] != 'numeric')) throw new Error('unknown second measure');
+                let agg = AGS.includes(p.agg) ? p.agg : 'sum'; if (!metric) agg = 'count'; if (metric2 && agg == 'count') agg = 'sum';
+                const gb = (Array.isArray(p.group_by) ? p.group_by : []).slice(0, 2).map(aiCol); if (gb.some(c => !c || D.T[c] == 'date')) throw new Error('unknown group column');
+                const time = p.time == null ? null : aiCol(p.time); if (p.time != null && (!time || D.T[time] != 'date')) throw new Error('unknown date column');
+                const grain = ['D', 'W', 'M', 'Q', 'Y'].includes(p.grain) ? p.grain : 'M';
+                const filters = (Array.isArray(p.filters) ? p.filters : []).slice(0, 6).map(f => { const col = aiCol(f && f.col); if (!col || !OPS.includes(f.op) || f.value === undefined) throw new Error('bad filter'); const x = { col, op: f.op, value: f.value }; aiPred(x); return x });
+                const mode = ['values', 'share', 'pct_change'].includes(p.mode) ? p.mode : 'values', sort = { by: p.sort && p.sort.by == 'label' ? 'label' : 'value', desc: !(p.sort && p.sort.desc === false) };
+                const limit = Math.max(1, Math.min(50, Math.round(+p.limit) || (time ? 120 : 10))), chart = ['bar', 'hbar', 'line', 'area', 'pie', 'donut', 'none'].includes(p.chart) ? p.chart : null;
+                return { op: 'query', metric, metric2, agg, group_by: gb, time, grain, filters, mode: mode == 'pct_change' && !time ? 'values' : mode, sort, limit, chart, title: String(p.title || '').slice(0, 120) }
+            }
+            function aiExec(P) {
+                let rows = R(); P.filters.forEach(f => { const pr = aiPred(f); rows = rows.filter(pr) }); if (!rows.length) return { empty: true, rows: [] };
+                const G = new Map(), ag = (a, n, k) => k == 'count' ? (P.metric ? a.length : n) : !a.length ? null : k == 'sum' ? a.reduce((s, x) => s + x, 0) : k == 'mean' ? avg(a) : k == 'median' ? qt(a, .5) : k == 'min' ? mn1(a) : mx1(a);
+                rows.forEach(r => { if (P.time && r[P.time] == null) return; const k = [P.time ? aiBucket(r[P.time], P.grain) : null, ...P.group_by.map(c => r[c] == null || r[c] === '' ? '(blank)' : String(r[c]))].filter(x => x != null).join(' · '); let g = G.get(k); if (!g) { g = { a: [], b: [], n: 0 }; G.set(k, g) } g.n++; if (P.metric) { const v = r[P.metric]; if (v != null && !isNaN(v)) g.a.push(+v) } if (P.metric2) { const v = r[P.metric2]; if (v != null && !isNaN(v)) g.b.push(+v) } });
+                let out = [...G].map(([k, g]) => { const x = ag(g.a, g.n, P.agg), y = P.metric2 ? ag(g.b, g.n, P.agg) : 1; return [k, P.metric2 ? (y ? x / y : null) : x] }).filter(x => x[1] != null && isFinite(x[1]));
+                if (!out.length) return { empty: true, rows: [] };
+                if (P.time) out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0); else out.sort((a, b) => P.sort.by == 'label' ? (a[0] < b[0] ? -1 : 1) * (P.sort.desc ? -1 : 1) : (P.sort.desc ? b[1] - a[1] : a[1] - b[1]));
+                let unit = P.metric2 ? 'a ratio' : 'plain numbers';
+                if (P.mode == 'share') { const t = out.reduce((s, x) => s + Math.max(x[1], 0), 0) || 1; out = out.map(x => [x[0], x[1] / t * 100]); unit = 'percent of the total' }
+                else if (P.mode == 'pct_change') { out = out.map((x, i) => i && out[i - 1][1] ? [x[0], (x[1] - out[i - 1][1]) / Math.abs(out[i - 1][1]) * 100] : null).filter(Boolean); unit = 'percent change versus the previous period'; if (!out.length) return { empty: true, rows: [] } }
+                out = out.slice(0, P.limit); return { rows: out, unit, pct: P.mode != 'values' }
+            }
+            const aiFmt = (v, res, P) => res.pct ? v.toFixed(1) + '%' : (P.metric2 ? (Math.abs(v) < 10 ? v.toFixed(3) : fmt(v)) : fmt(v));
+            function aiHow(P) {
+                const ag = { sum: 'total', mean: 'average', median: 'median', min: 'minimum', max: 'maximum', count: 'count' }[P.agg];
+                return `Measure: ${P.metric ? ag + ' of ' + P.metric : 'number of rows'}${P.metric2 ? ' ÷ ' + P.metric2 : ''} · Group by: ${[P.time ? P.time + ' (' + P.grain + ')' : '', ...P.group_by].filter(Boolean).join(', ') || '-'} · Filters: ${P.filters.map(f => `${f.col} ${f.op} ${JSON.stringify(f.value)}`).join('; ') || 'none'} · Result: ${P.mode == 'share' ? 'share of total' : P.mode == 'pct_change' ? '% change vs previous period' : 'values'}`
+            }
+            function aiTemplate(P, res) {
+                const r = res.rows, f = v => aiFmt(v, res, P), nm = P.metric ? (P.metric2 ? P.metric + ' / ' + P.metric2 : P.metric) : 'records';
+                if (res.empty) return 'No rows match those conditions, so there is nothing to calculate.';
+                if (!P.time && !P.group_by.length) return `The ${{ sum: 'total', mean: 'average', median: 'median', min: 'minimum', max: 'maximum', count: 'number of' }[P.agg]} ${nm} is ${f(r[0][1])}${P.filters.length ? ' for the selected conditions' : ''}.`;
+                const hi = r.reduce((a, b) => b[1] > a[1] ? b : a), lo = r.reduce((a, b) => b[1] < a[1] ? b : a);
+                return P.time ? `${nm} peaked in ${hi[0]} (${f(hi[1])}) and was lowest in ${lo[0]} (${f(lo[1])}) across ${r.length} periods.` : `${hi[0]} is highest at ${f(hi[1])}; ${lo[0]} is lowest at ${f(lo[1])} (${r.length} groups shown).`
+            }
+            function aiChart(P, res) {
+                const r = res.rows; if (P.chart == 'none' || r.length < 1 || (r.length == 1 && !P.time && !P.group_by.length)) return '';
+                let t = P.chart || (P.time ? (r.length > 2 ? 'area' : 'bar') : P.mode == 'share' && r.length <= 8 ? 'donut' : 'bar'); if (['pie', 'donut'].includes(t) && r.some(x => x[1] < 0)) t = 'bar'; return chart(t, r)
+            }
+            /* ---- one question ---- */
+            function aiBubble(h) { say('a', h); return $('#chat').lastElementChild }
+            function aiRules(part, el, note) {
+                const p = plan(part), r = run(p); HIST.push({ q: part, ...r, p });
+                el.innerHTML = `${esc(r.text)}${r.svg ? `<div class="graph" style="background:#fff;margin-top:8px">${r.svg}</div>` : ''}<details><summary>How I understood this</summary>Operation: ${p.op} · Measure: ${p.m || '-'} · Group by: ${p.d || p.t || '-'} · Aggregation: ${p.agg}${note ? `<br><small>${esc(note)}</small>` : ''}</details>`
+            }
+            async function aiHandle(part) {
+                if (!D) return origAsk(part);
+                if (AI.mode == 'auto' && !aiHard(part)) return origAsk(part);
+                say('u', esc(part)); const el = aiBubble('<em>🤖 Thinking…</em>'); $('#chat').scrollTop = 1e6;
+                try {
+                    const pj = await aiPost('/api/ai/plan', { question: part, profile: aiProfile() }), P = aiValidate(pj.plan);
+                    if (P.op == 'cannot') { el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(P.reason)}`; HIST.push({ q: part, text: P.reason, p: { op: 'ai' } }); return }
+                    if (P.op == 'correlation') { const [a, b] = P.pair, rs = R(), r = pear(rs, a, b), txt = `${a} and ${b}: r = ${r.toFixed(2)} (${Math.abs(r) > .6 ? 'strong' : Math.abs(r) > .3 ? 'moderate' : 'weak'} ${r > 0 ? 'positive' : 'negative'} relationship). Correlation does not imply causation.`, svg = chart('scatter', rs.filter(x => x[a] != null && x[b] != null).slice(0, 500).map(x => [x[a], x[b]]), 620, 300, [a, b]); el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(txt)}<div class="graph" style="background:#fff;margin-top:8px">${svg}</div><details><summary>How I understood this</summary>Relationship between ${esc(a)} and ${esc(b)}</details>`; HIST.push({ q: part, text: txt, svg, p: { op: 'ai', m: a, d: b, agg: 'corr' } }); return }
+                    const res = aiExec(P); let txt = aiTemplate(P, res);
+                    if (!res.empty && AI.narrate) { try { const an = await aiPost('/api/ai/answer', { question: part, how: aiHow(P), unit: res.unit, rows: res.rows.slice(0, 40).map(x => [x[0], +x[1].toFixed(4)]) }); if (an.answer) txt = an.answer } catch (e) { } }
+                    const svg = res.empty ? '' : aiChart(P, res);
+                    el.innerHTML = `<span class="badge pr">🤖 AI</span> ${esc(txt)}${svg ? `<div class="graph" style="background:#fff;margin-top:8px">${svg}</div>` : ''}<details><summary>How I understood this</summary>${esc(aiHow(P))}${P.title ? `<br><small>${esc(P.title)}</small>` : ''}</details>`;
+                    HIST.push({ q: part, text: txt, svg, p: { op: 'ai', m: P.metric, d: P.group_by[0] || P.time, agg: P.agg } })
+                } catch (e) { aiRules(part, el, 'The AI could not answer this one (' + (e.message || 'error') + '), so the built-in engine answered instead.') }
+            }
+            /* ---- hook into the existing "ask" without changing it ---- */
+            const origAsk = ask;
+            ask = function (q) {
+                if (!AI.enabled || AI.mode == 'rules') return origAsk(q);
+                const parts = q.split(SPLIT).filter(x => x && x.trim());
+                AI.q = AI.q.then(async () => { for (const part of parts) await aiHandle(part.trim()); fillDash(); fillOther() }).catch(() => { })
+            };
+            /* ---- small control bar on the Ask a Question page ---- */
+            const bar = document.createElement('div'); bar.className = 'card'; bar.style.cssText = 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px';
+            bar.innerHTML = '<b>🤖 AI questions</b><span id="aiSt" class="badge pr">…</span><label style="display:flex;gap:8px;align-items:center">Mode<select data-aimode><option value="auto">Auto: AI for harder questions</option><option value="ai">Always use AI</option><option value="rules">Built-in engine only</option></select></label><small style="color:var(--mut)">Only column names and summary numbers are sent to the AI, never your raw rows.</small>';
+            $('#qf').insertAdjacentElement('beforebegin', bar);
+            document.addEventListener('change', e => { if (e.target.dataset && e.target.dataset.aimode != null) { AI.mode = e.target.value; try { localStorage.setItem('if_ai_mode', AI.mode) } catch (x) { } } });
+            document.addEventListener('click', e => { if (e.target.closest('[data-go="query"]')) aiStatus() });
+            aiBar(); aiStatus();
+        })();
+    </script>
+
 </body>
 
 </html>
