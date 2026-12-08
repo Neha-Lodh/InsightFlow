@@ -2369,6 +2369,296 @@
         })();
     </script>
 
+    <!-- ===================================================================
+     INSIGHTFLOW REPORT BUILDER (upgrades the Reports page)
+     Paste this whole block into insightflow_ui.html, right BEFORE the closing </body> tag.
+     It keeps the old report in the page but hides it, and adds report types, themes,
+     a live preview, editable sections, and export to Word, PDF (print), HTML and Markdown.
+     The first Word export loads the free "docx" library from the internet.
+     =================================================================== -->
+    <script>
+        (function () {
+            const classic = document.getElementById('rep'); if (!classic) return;
+            /* ===================== REPORT BUILDER: content engine ===================== */
+            const RS = { tpl: 'full', theme: 'classic', cc: { accent: '#1F4E9E', head: '#0B2A5B' }, font: 'modern', title: '', subtitle: '', author: '', org: '', footer: '', metric: '', by: '', secs: [], sel: null, busy: false, msg: '', sig: '' };
+            const RTY = { cover: 'Cover page', toc: 'Table of contents', summary: 'Executive summary', overview: 'Dataset overview', quality: 'Data quality', cleaning: 'Cleaning performed', metrics: 'Key metrics', trend: 'Trend over time', breakdown: 'Breakdown by category', relations: 'Relationships', forecast: '3-month forecast', findings: 'Key findings', qa: 'Questions and charts', recs: 'Recommendations', conclusion: 'Conclusions', apxcols: 'Appendix: column dictionary', apxdata: 'Appendix: data preview', text: 'Text section' };
+            const RTH = { classic: ['Classic Blue', '#1F4E9E', '#0B2A5B', '#EAF1FB'], violet: ['Violet Pink', '#7C3AED', '#4C1D95', '#F3EAFB'], teal: ['Clean Teal', '#1F9D7A', '#0F4F4C', '#E8F5F1'], slate: ['Slate Navy', '#4C5FD5', '#1B2240', '#ECEFFA'], ocean: ['Ocean', '#1E88E5', '#0B3D91', '#E6F1FC'], sunset: ['Sunset', '#E8590C', '#8A2B0E', '#FFF0E6'], forest: ['Forest', '#2E7D32', '#14532D', '#EAF5EA'], rose: ['Rose Gold', '#C9788B', '#6E3346', '#FBEDEF'], gold: ['Gold', '#B8860B', '#5C4106', '#FBF3DC'], crimson: ['Crimson', '#C62840', '#5E0F1E', '#FBE9EC'], mono: ['Graphite', '#374151', '#111827', '#EEF0F3'], emerald: ['Emerald', '#059669', '#064E3B', '#E5F6F0'], purple: ['Royal Purple', '#6D28D9', '#3B1478', '#F1EAFB'], coral: ['Coral', '#E4574C', '#8C2A21', '#FDECEA'] };
+            const RFT = { modern: ['Calibri', "Calibri,'Segoe UI',Arial,sans-serif", 'Modern sans-serif'], classic: ['Georgia', "Georgia,'Times New Roman',serif", 'Classic serif'] };
+            const rid = () => 's' + Math.random().toString(36).slice(2, 9), rmix = (a, b, k) => { const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), A = p(a), B = p(b); return '#' + A.map((v, i) => Math.round(v + (B[i] - v) * k).toString(16).padStart(2, '0')).join('') };
+            const rtheme = () => { if (RS.theme == 'custom') { const a = RS.cc.accent, h = RS.cc.head; return { n: 'Custom', accent: a, head: h, soft: rmix(a, '#FFFFFF', .88) } } const t = RTH[RS.theme] || RTH.classic; return { n: t[0], accent: t[1], head: t[2], soft: t[3] } };
+            const RTPL = {
+                full: ['Full analysis', [['cover', 1], ['toc', 1], ['summary', 1], ['overview', 1], ['quality', 1], ['cleaning', 1], ['metrics', 1], ['trend', 1], ['breakdown', 1], ['relations', 1], ['forecast', 1], ['findings', 1], ['qa', 1], ['recs', 1], ['conclusion', 1], ['apxcols', 1]]],
+                exec: ['Executive brief', [['cover', 1], ['summary', 1], ['trend', 1], ['breakdown', 1], ['forecast', 1], ['recs', 1], ['conclusion', 1]]],
+                audit: ['Data quality audit', [['cover', 1], ['summary', 1], ['overview', 1], ['quality', 1], ['cleaning', 1], ['metrics', 1], ['apxcols', 1], ['apxdata', 1], ['recs', 1]]],
+                project: ['Project report (college)', [['cover', 1], ['toc', 1], ['text', 1, { title: 'Abstract', text: '{summary}' }], ['text', 1, { title: 'Introduction', text: 'This report analyses the {dataset} dataset ({rows} records, {cols} columns) using InsightFlow, a web-based analytics tool.\n\nIt summarises data quality, key patterns, relationships between measures and a short-term forecast, and ends with recommendations.' }], ['text', 1, { title: 'Objectives', text: '- Clean and profile the dataset\n- Identify key patterns and relationships\n- Forecast the next three months\n- Provide clear recommendations' }], ['overview', 1, { title: 'Dataset description' }], ['cleaning', 1, { title: 'Methodology: data preparation' }], ['metrics', 1], ['trend', 1], ['breakdown', 1], ['relations', 1], ['forecast', 1], ['findings', 1, { title: 'Results and discussion' }], ['recs', 1], ['conclusion', 1], ['text', 1, { title: 'Future scope', text: '- Add more data sources and a longer history\n- Try additional forecasting models\n- Automate the report every month' }], ['text', 1, { title: 'References', text: '- Add your references here (books, websites, dataset source).' }]]]
+            };
+            function rNew(tpl) { const sp = RTPL[tpl][1], used = new Set(sp.map(x => x[0])), secs = sp.map(([type, on, ex]) => ({ id: rid(), type, on: !!on, title: (ex && ex.title) || '', text: (ex && ex.text) || '' })); Object.keys(RTY).forEach(t => { if (t != 'text' && !used.has(t)) secs.push({ id: rid(), type: t, on: false, title: '', text: '' }) }); return secs }
+            /* ---- forecast helpers (copied so this add-on works on its own) ---- */
+            const FC = { m: null, t: null, agg: 'sum' }, MONS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], FC_PHI = .9;
+            const fcLab = k => MONS[+k.slice(5, 7) - 1] + ' ' + k.slice(0, 4), fcShort = k => MONS[+k.slice(5, 7) - 1] + " '" + k.slice(2, 4);
+            const fcIdx = k => +k.slice(0, 4) * 12 + (+k.slice(5, 7) - 1), fcKey = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+            const fcDim = k => new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).getUTCDate();
+
+            // rows -> one value per calendar month (gaps filled, incomplete first/last month detected)
+            function fcSeries(rs, dc, meas, agg) {
+                const M = new Map();
+                rs.forEach(r => {
+                    const t = r[dc]; if (t == null) return; let v = 1;
+                    if (meas) { v = r[meas]; if (v == null || v === '' || isNaN(v)) return; v = +v }
+                    const k = mo(t), d = new Date(t).getUTCDate(), e = M.get(k) || { s: 0, c: 0, a: 99, z: 0 };
+                    e.s += v; e.c++; e.a = Math.min(e.a, d); e.z = Math.max(e.z, d); M.set(k, e)
+                });
+                if (!M.size) return null;
+                const ix = [...M.keys()].map(fcIdx); let lo = Infinity, hi = -Infinity; ix.forEach(i => { if (i < lo) lo = i; if (i > hi) hi = i });
+                const keys = [], y = [], info = [];
+                for (let i = lo; i <= hi; i++) { const k = fcKey(i), e = M.get(k); keys.push(k); info.push(e || null); y.push(e ? (agg == 'mean' ? e.s / e.c : e.s) : null) }
+                for (let i = 0; i < y.length; i++) if (y[i] == null) { let p = i - 1, q = i + 1; while (y[q] == null) q++; y[i] = y[p] + (y[q] - y[p]) * (i - p) / (q - p) }
+                const notes = []; let a = 0, z = keys.length;
+                if (agg != 'mean' && z - a > 4) {   // totals and counts are misleading for a month that is only partly covered
+                    const L = info[z - 1], F = info[a];
+                    if (L && L.z / fcDim(keys[z - 1]) < .8) { notes.push(`${fcLab(keys[z - 1])} only has data up to day ${L.z}, so it is treated as incomplete and is forecast as a full month.`); z-- }
+                    if (F && z - a > 4 && (fcDim(keys[a]) - F.a + 1) / fcDim(keys[a]) < .8) { notes.push(`${fcLab(keys[a])} starts on day ${F.a}, so it was left out when fitting.`); a++ }
+                }
+                const filled = info.slice(a, z).filter(x => !x).length;
+                if (filled) notes.push(`${filled} month(s) without any rows were filled in by interpolation.`);
+                return { keys: keys.slice(a, z), y: y.slice(a, z), notes }
+            }
+
+            // ---- the candidate models ----
+            function fcOLS(y) { const n = y.length; let sx = 0, sy = 0, sxx = 0, sxy = 0; y.forEach((v, i) => { sx += i; sy += v; sxx += i * i; sxy += i * v }); const d = n * sxx - sx * sx || 1, b = (n * sxy - sx * sy) / d; return { a: (sy - b * sx) / n, b } }
+            const FC_MODELS = [
+                {
+                    name: 'Linear trend', min: 3, desc: 'a straight line fitted through all the months',
+                    fit: y => { const { a, b } = fcOLS(y); return { res: y.map((v, i) => v - (a + b * i)), f: h => Array.from({ length: h }, (_, i) => a + b * (y.length + i)) } }
+                },
+                {
+                    name: 'Damped trend (Holt)', min: 4, desc: 'follows the recent level and slope, with the slope flattening over time',
+                    fit: y => {
+                        let best = null;
+                        [.2, .4, .6, .8].forEach(al => [.1, .3, .5].forEach(be => {
+                            let l = y[0], b = y[1] - y[0], sse = 0; const res = [];
+                            for (let i = 1; i < y.length; i++) { const p = l + FC_PHI * b, e = y[i] - p; res.push(e); sse += e * e; const ln = al * y[i] + (1 - al) * p; b = be * (ln - l) + (1 - be) * FC_PHI * b; l = ln }
+                            if (!best || sse < best.sse) best = { l, b, sse, res }
+                        }));
+                        return { res: best.res, f: h => { let s = 0; return Array.from({ length: h }, (_, i) => { s += Math.pow(FC_PHI, i + 1); return best.l + s * best.b }) } }
+                    }
+                },
+                {
+                    name: 'Recent average', min: 3, desc: 'the average of the last 3 months, with no trend',
+                    fit: y => { const w = 3, m = avg(y.slice(-w)); return { res: y.slice(1).map((v, i) => v - avg(y.slice(Math.max(0, i + 1 - w), i + 1))), f: h => Array(h).fill(m) } }
+                },
+                {
+                    name: 'Trend + seasonality', min: 24, desc: 'a straight line plus a typical pattern for each calendar month',
+                    fit: (y, ks) => {
+                        const { a, b } = fcOLS(y), r = y.map((v, i) => v - (a + b * i)), S = Array(12).fill(0), C = Array(12).fill(0);
+                        ks.forEach((k, i) => { const m = +k.slice(5, 7) - 1; S[m] += r[i]; C[m]++ });
+                        const mean = S.reduce((s, v, m) => s + v / (C[m] || 1), 0) / 12, sea = S.map((v, m) => v / (C[m] || 1) - mean);
+                        return { res: y.map((v, i) => r[i] - sea[+ks[i].slice(5, 7) - 1]), f: (h, fk) => Array.from({ length: h }, (_, i) => a + b * (y.length + i) + sea[+fk[i].slice(5, 7) - 1]) }
+                    }
+                }
+            ];
+
+            // test every model on the last 3 known months, keep the best, predict the next 3 months
+            function fcCompute(S) {
+                const y = S.y, n = y.length, H = 3;
+                if (n < 4) return { ok: false, msg: `Only ${n} month${n == 1 ? '' : 's'} of data found. A forecast needs at least 4 months of history.` };
+                const fk = Array.from({ length: H }, (_, i) => fcKey(fcIdx(S.keys[n - 1]) + 1 + i)), notes = [...S.notes];
+                let cmp = [], pick = FC_MODELS[0], hold = 0;
+                if (n >= 9) {
+                    const tr = y.slice(0, n - H), te = y.slice(n - H), tk = S.keys.slice(0, n - H), tf = S.keys.slice(n - H), lvl = Math.abs(avg(te)) || 1;
+                    cmp = FC_MODELS.filter(m => tr.length >= m.min).map(m => { const p = m.fit(tr, tk).f(H, tf), mae = avg(p.map((v, i) => Math.abs(v - te[i]))); return { m, mae, pct: mae / lvl * 100, rmse: Math.sqrt(avg(p.map((v, i) => (v - te[i]) ** 2))) } });
+                    const b = cmp.reduce((x, z) => z.mae < x.mae ? z : x); pick = b.m; hold = b.rmse; b.best = true
+                } else notes.push(`Only ${n} months of history, so the models could not be tested against known months. A linear trend is used; treat this as a rough indication.`);
+                const fit = pick.fit(y, S.keys), p = fit.f(H, fk), df = Math.max(1, fit.res.length - 2), sg = Math.max(Math.sqrt(fit.res.reduce((s, v) => s + v * v, 0) / df), hold), nonneg = y.every(v => v >= 0);
+                const fc = p.map((v, i) => { const w = 1.28 * sg * Math.sqrt(1 + .5 * i); let vv = v, lo = v - w, hi = v + w; if (nonneg) { vv = Math.max(0, v); lo = Math.max(0, lo); hi = Math.max(vv, hi) } return { k: fk[i], v: vv, lo, hi } });
+                const l3 = y.slice(-H), pct = avg(l3) ? (avg(fc.map(f => f.v)) - avg(l3)) / Math.abs(avg(l3)) * 100 : null;
+                return { ok: true, keys: S.keys, y, fc, pick, cmp, notes, pct }
+            }
+
+            const rcut = (s, n) => { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s }, rpct = c => (c >= 0 ? '+' : '') + c.toFixed(1) + '%';
+            const rstd = v => { if (v.length < 2) return 0; const m = avg(v); return Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length - 1)) };
+            const rvars = s => { const cs = getComputedStyle(document.documentElement); return s.replace(/var\((--[\w-]+)\s*,\s*([^)]+)\)/g, (_, n, f) => cs.getPropertyValue(n).trim() || f.trim()) };
+            const rnice = (mx, mn) => { const l0 = mn < 0 ? mn : 0, raw = ((mx - l0) || 1) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p, step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p, lo = l0 < 0 ? Math.floor(l0 / step) * step : 0; let top = Math.ceil(mx / step) * step; if (top - mx < step * .05) top += step; return { top, step, lo } };
+            function rctx() {
+                const rs = R(), N = cols('numeric'), Cc = cols('categorical'), Dt = cols('date'), by = (Cc.includes(RS.by) ? RS.by : null) || Cc[0] || null, m = (N.includes(RS.metric) ? RS.metric : MM(N)) || null, ag = m ? 'sum' : 'count', lb = m || 'Records', th = rtheme();
+                const top = by ? grp(rs, r => r[by], m, ag).sort((a, b) => b[1] - a[1]) : [], tot = top.reduce((s, a) => s + Math.max(a[1], 0), 0);
+                let S = null; try { S = Dt[0] ? fcSeries(rs, Dt[0], m, 'sum') : null } catch (e) { S = null } if (S && S.y.length < 2) S = null;
+                let fc = null; if (S && m) { const r = fcCompute(S); if (r && r.ok) fc = r }
+                const o = outl(rs), oc = Object.values(o).reduce((a, b) => a + b, 0), ms = Object.values(D.miss).reduce((a, b) => a + b, 0), n0 = D.n || rs.length, cells = n0 * D.cols.length, nv = N.reduce((s, c) => s + vals(rs, c).length, 0);
+                const comp = cells ? 100 * (1 - ms / cells) : 100, dupF = n0 ? 100 * (1 - D.dup / n0) : 100, outF = 100 * (1 - oc / Math.max(nv, 1)), h = { o, oc, ms, comp, dupF, outF, score: (comp + dupF + outF) / 3 };
+                let bp = null; for (let i = 0; i < N.length; i++)for (let j = i + 1; j < N.length; j++) { const r = pear(rs, N[i], N[j]); if (!isNaN(r) && (!bp || Math.abs(r) > Math.abs(bp[2]))) bp = [N[i], N[j], r] }
+                let dr = null; if (Dt[0]) { const v = rs.map(r => r[Dt[0]]).filter(x => x != null); if (v.length) dr = [new Date(mn1(v)).toISOString().slice(0, 10), new Date(mx1(v)).toISOString().slice(0, 10)] }
+                const dl = S && S.y.length > 1 && S.y[S.y.length - 2] ? (S.y[S.y.length - 1] - S.y[S.y.length - 2]) / Math.abs(S.y[S.y.length - 2]) * 100 : null, l3 = fc ? avg(fc.y.slice(-3)) : null, fpct = fc && l3 ? (avg(fc.fc.map(f => f.v)) - l3) / Math.abs(l3) * 100 : null;
+                return { rs, N, Cc, Dt, by, m, ag, lb, th, top, tot, share: top[0] && tot ? 100 * top[0][1] / tot : null, S, fc, h, bp, dr, dl, fpct, ins: insights(rs), name: D.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) }
+            }
+            const P = x => ({ t: 'p', x }), UL = x => ({ t: 'ul', x }), KV = x => ({ t: 'kv', x }), H3 = x => ({ t: 'h3', x }), TB = (head, rows) => ({ t: 'table', head, rows }), CH = (svg, cap) => ({ t: 'chart', svg: rvars(svg), cap });
+            const rsum = c => { const s = [`This dataset has ${c.rs.length.toLocaleString()} rows and ${D.cols.length} columns, with a data health score of ${Math.round(c.h.score)}%.`]; if (c.top[0] && c.share != null) s.push(`${c.top[0][0]} leads ${c.lb} by ${c.by} with ${c.share.toFixed(1)}% of the total.`); if (c.S) { const y = c.S.y; s.push(`Monthly ${c.lb} moved from ${fmt(y[0])} to ${fmt(y[y.length - 1])}${c.dl != null ? `; the latest month is ${rpct(c.dl)} versus the previous month` : ''}.`) } if (c.fc) s.push(`The forecast expects ${fmt(c.fc.fc.reduce((a, f) => a + f.v, 0))} over the next three months${c.fpct != null ? ` (${rpct(c.fpct)} versus the last three)` : ''}.`); return s };
+            function rrecs(c) {
+                const r = [], h = c.h; if (h.oc) { const w = Object.entries(h.o).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 2).map(e => e[0]); r.push(`Review ${h.oc} outlier value${h.oc == 1 ? '' : 's'}${w.length ? ' (mainly in ' + w.join(' and ') + ')' : ''} before making decisions on this data.`) }
+                if (h.ms) { const w = Object.entries(D.miss).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1])[0]; r.push(`Resolve ${h.ms} missing value${h.ms == 1 ? '' : 's'}${w ? ', starting with ' + w[0] : ''}, to improve completeness.`) }
+                if (D.dup) r.push(`${D.dup} duplicate row${D.dup == 1 ? ' was' : 's were'} removed; check the source system to stop them recurring.`);
+                if (c.share != null && c.share > 40) r.push(`${c.top[0][0]} accounts for ${c.share.toFixed(0)}% of ${c.lb}; consider reducing the dependence on a single ${c.by}.`);
+                if (c.dl != null && c.dl < -10) r.push(`${c.lb} fell ${Math.abs(c.dl).toFixed(1)}% in the latest month; investigate the cause before it becomes a trend.`);
+                if (c.fc && c.fpct != null) r.push(c.fpct >= 0 ? `Plan for growth: the next three months are forecast ${rpct(c.fpct)} versus the last three.` : `Prepare for a slowdown: the next three months are forecast ${rpct(c.fpct)} versus the last three.`);
+                if (c.bp && Math.abs(c.bp[2]) > .6) r.push(`${c.bp[0]} and ${c.bp[1]} move together (r = ${c.bp[2].toFixed(2)}); use one to anticipate the other.`);
+                if (!r.length) r.push('No critical issues were found; keep monitoring the key metrics each month.'); return r
+            }
+            const rconc = c => { const p = []; p.push(`${c.name} is ${c.h.score >= 95 ? 'in excellent shape' : c.h.score >= 85 ? 'in good shape' : 'usable after review'} (data health score ${Math.round(c.h.score)}%).`); if (c.top[0] && c.share != null) p.push(`${c.top[0][0]} is the leading ${c.by}, contributing ${c.share.toFixed(1)}% of ${c.lb}.`); if (c.S) p.push(`${c.lb} peaked in ${fcLab(c.S.keys[c.S.y.indexOf(Math.max(...c.S.y))])}${c.dl != null ? `, and the latest month is ${rpct(c.dl)} versus the previous month` : ''}.`); if (c.fc) p.push(`The forecast points to about ${fmt(c.fc.fc.reduce((a, f) => a + f.v, 0))} over the next three months (${c.fc.pick.name} model).`); p.push('All figures were calculated directly from the uploaded data; the recommended next steps are listed in this report.'); return p.join(' ') };
+            function rfcSVG(r, col, col2) {
+                const hy = r.y.slice(-18), hk = r.keys.slice(-18), fc = r.fc, n = hy.length + fc.length, W = 720, H = 300, L = 66, B = 42, T = 16, R = 18, pw = W - L - R, ph = H - B - T, all = [...hy, ...fc.flatMap(f => [f.lo, f.hi])], nz = rnice(Math.max(...all), Math.min(...all, 0)), X = i => L + pw * i / (n - 1), Y = v => T + ph - (v - nz.lo) / ((nz.top - nz.lo) || 1) * ph, last = hy.length - 1, t = (x, y, s, a) => `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="12" fill="#555"${a ? ` text-anchor="${a}"` : ''}>${esc(s)}</text>`; let s = '';
+                for (let v = nz.lo; v <= nz.top + nz.step / 1e3; v += nz.step) s += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#E3E3E8"/>` + t(L - 8, Y(v) + 4, fmt(v), 'end');
+                const lab = [...hk.map(fcShort), ...fc.map(f => fcShort(f.k))], st = Math.ceil(n / 10); lab.forEach((k, i) => { if ((n - 1 - i) % st == 0) s += t(X(i), H - 14, k, 'middle') });
+                const up = fc.map((f, i) => `${X(last + 1 + i)},${Y(f.hi)}`), dn = fc.map((f, i) => `${X(last + 1 + i)},${Y(f.lo)}`).reverse();
+                s += `<polygon points="${X(last)},${Y(hy[last])} ${up.join(' ')} ${dn.join(' ')}" fill="${col2}" fill-opacity=".2"/><path d="M${hy.map((v, i) => X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join('L')}" fill="none" stroke="${col}" stroke-width="2.5"/>` + hy.map((v, i) => `<circle cx="${X(i)}" cy="${Y(v)}" r="3" fill="${col}"/>`).join('') + `<path d="M${X(last)} ${Y(hy[last])}${fc.map((f, i) => 'L' + X(last + 1 + i) + ' ' + Y(f.v)).join('')}" fill="none" stroke="${col2}" stroke-width="2.5" stroke-dasharray="7 5"/>` + fc.map((f, i) => `<circle cx="${X(last + 1 + i)}" cy="${Y(f.v)}" r="4.5" fill="${col2}"/>` + t(X(last + 1 + i), Y(f.hi) - 8, fmt(f.v), 'middle')).join('');
+                return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" font-family="Arial,sans-serif">${s}</svg>`
+            }
+            const RDT = { summary: 'Executive summary', overview: 'Dataset overview', quality: 'Data quality', cleaning: 'Cleaning performed', metrics: 'Key metrics', trend: c => `${c.lb} over time`, breakdown: c => `${c.lb} by ${c.by}`, relations: 'Relationships between measures', forecast: '3-month forecast', findings: 'Key findings', qa: 'Questions and charts', recs: 'Recommendations', conclusion: 'Conclusions', apxcols: 'Appendix A: Column dictionary', apxdata: 'Appendix B: Data preview' };
+            const RG = {
+                summary(c) { const s = rsum(c), K = [['Records', c.rs.length.toLocaleString()]]; if (c.m) { const x = vals(c.rs, c.m); K.push([`Total ${c.m}`, fmt(x.reduce((a, b) => a + b, 0))], [`Average ${c.m}`, fmt(avg(x))]) } if (c.top[0]) K.push([`Top ${c.by}`, rcut(c.top[0][0], 14)]); K.push(['Data health', Math.round(c.h.score) + '%']); return { nodes: [P(s.join(' ')), KV(K)] } },
+                overview(c) { const roles = { numeric: 0, categorical: 0, date: 0 }; D.cols.forEach(x => { if (roles[D.T[x]] != null) roles[D.T[x]]++ }); const other = D.cols.length - roles.numeric - roles.categorical - roles.date; return { nodes: [P(`The dataset “${D.name}” contains ${c.rs.length.toLocaleString()} records and ${D.cols.length} columns${c.dr ? `, covering ${c.dr[0]} to ${c.dr[1]}` : ''}.`), KV([['Numeric columns', roles.numeric], ['Categorical columns', roles.categorical], ['Date columns', roles.date], ['Other columns', other]]), TB(['Column', 'Type', 'Missing', 'Unique values'], D.cols.slice(0, 12).map(x => [x, D.T[x], D.miss[x] || 0, new Set(D.rows.map(r => r[x])).size])), ...(D.cols.length > 12 ? [P(`Showing 12 of ${D.cols.length} columns; the full list is in the appendix.`)] : [])] } },
+                quality(c) { const h = c.h, nodes = [P(`The data health score is ${Math.round(h.score)}%, the average of completeness, duplicate-free and outlier-free rates. ${h.ms} missing value${h.ms == 1 ? '' : 's'}, ${D.dup} duplicate row${D.dup == 1 ? '' : 's'} and ${h.oc} outlier${h.oc == 1 ? '' : 's'} were found.`), KV([['Completeness', h.comp.toFixed(1) + '%'], ['Duplicate-free', h.dupF.toFixed(1) + '%'], ['Outlier-free', h.outF.toFixed(1) + '%'], ['Health score', Math.round(h.score) + '%']])]; const mt = Object.entries(D.miss).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 8), ot = Object.entries(h.o).filter(e => e[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 8); nodes.push(H3('Missing values by column'), mt.length ? TB(['Column', 'Missing values'], mt) : P('No missing values were found.'), H3('Outliers by column (IQR rule)'), ot.length ? TB(['Column', 'Outliers'], ot) : P('No outliers were found.')); return { nodes } },
+                cleaning(c) { return { nodes: [P('The following steps were applied automatically when the file was loaded:'), UL(LOG.length ? LOG.slice() : ['No cleaning was needed.'])] } },
+                metrics(c) { if (!c.N.length) return { na: 'Needs a numeric column' }; return { nodes: [P('Summary statistics for every numeric column.'), TB(['Column', 'Mean', 'Median', 'Min', 'Max', 'Std dev', 'Missing'], c.N.map(x => { const v = vals(c.rs, x); return [x, fmt(avg(v)), fmt(qt(v, .5)), fmt(mn1(v)), fmt(mx1(v)), fmt(rstd(v)), D.miss[x] || 0] }))] } },
+                trend(c) { if (!c.S) return { na: 'Needs a date column' }; const y = c.S.y, k = c.S.keys, hi = y.indexOf(Math.max(...y)), lo = y.indexOf(Math.min(...y)); return { nodes: [P(`${c.lb} is shown by month from ${fcLab(k[0])} to ${fcLab(k[k.length - 1])}. The highest month was ${fcLab(k[hi])} (${fmt(y[hi])}) and the lowest was ${fcLab(k[lo])} (${fmt(y[lo])}).${c.dl != null ? ` The latest month is ${rpct(c.dl)} versus the previous month.` : ''}`), CH(chart('area', k.map((q, i) => [fcShort(q), y[i]]), 720, 300), `${c.lb} by month`), KV([['Peak month', fcLab(k[hi])], ['Lowest month', fcLab(k[lo])], ['Monthly average', fmt(avg(y))], ['Latest vs previous', c.dl == null ? 'n/a' : rpct(c.dl)]])] } },
+                breakdown(c) { if (!c.by || !c.top.length) return { na: 'Needs a category column' }; const t = c.top, d6 = t.length > 6 ? [...t.slice(0, 6), ['Other', t.slice(6).reduce((s, a) => s + a[1], 0)]] : t; return { nodes: [P(`${t[0][0]} is the largest ${c.by}${c.share != null ? ` with ${c.share.toFixed(1)}% of ${c.lb}` : ''}${t.length > 1 ? `; ${t[t.length - 1][0]} is the smallest` : ''}.`), CH(chart('bar', t.slice(0, 8), 720, 300), `${c.lb} by ${c.by}`), CH(chart('donut', d6, 720, 300), `Share of ${c.lb} by ${c.by}`), TB([c.by, c.lb, 'Share'], t.slice(0, 10).map(a => [a[0], fmt(a[1]), c.tot ? (100 * a[1] / c.tot).toFixed(1) + '%' : '']))] } },
+                relations(c) { if (c.N.length < 2 || !c.bp) return { na: 'Needs two numeric columns' }; const ns = c.N.slice(0, 6), bp = c.bp, pts = c.rs.filter(r => r[bp[0]] != null && r[bp[1]] != null).slice(0, 400).map(r => [r[bp[0]], r[bp[1]]]), shade = v => rmix('#FFFFFF', v >= 0 ? c.th.accent : '#D9485F', .12 + .78 * Math.abs(v)); return { nodes: [P(`The strongest relationship is between ${bp[0]} and ${bp[1]} (r = ${bp[2].toFixed(2)}, a ${Math.abs(bp[2]) > .6 ? 'strong' : Math.abs(bp[2]) > .3 ? 'moderate' : 'weak'} ${bp[2] > 0 ? 'positive' : 'negative'} relationship). Correlation does not imply causation.`), CH(chart('scatter', pts, 720, 320, [bp[0], bp[1]]), `${bp[1]} vs ${bp[0]}`), TB(['', ...ns], ns.map(a => [a, ...ns.map(b => { const v = pear(c.rs, a, b); return { x: v.toFixed(2), bg: shade(v), c: Math.abs(v) > .6 ? '#FFFFFF' : '#1B1B1B', b: 1 } })]))] } },
+                forecast(c) { if (!c.fc) return { na: 'Needs a date and a numeric column' }; const f = c.fc, prev = f.y[f.y.length - 1]; return { nodes: [P(`Using the ${f.pick.name} model (chosen by testing it on the last 3 known months), ${c.lb} is forecast at ${fmt(f.fc.reduce((a, q) => a + q.v, 0))} over the next three months${c.fpct != null ? `, which is ${rpct(c.fpct)} versus the last three months` : ''}. The shaded band is an approximate 80% range.`), CH(rfcSVG(f, c.th.accent, '#E8590C'), `${c.lb}: actual and forecast`), TB(['Month', 'Predicted', 'Low (80%)', 'High (80%)', 'Change vs previous'], f.fc.map((q, i) => { const p0 = i ? f.fc[i - 1].v : prev; return [fcLab(q.k), fmt(q.v), fmt(q.lo), fmt(q.hi), p0 ? rpct((q.v - p0) / Math.abs(p0) * 100) : ''] })), P('A forecast extends past patterns. It cannot know about promotions, price changes or one-off events, so use it as a guide, not a promise.')] } },
+                findings(c) { return { nodes: [c.ins.length ? UL(c.ins) : P('No key findings were generated for this dataset.')] } },
+                qa(c) { if (!HIST.length) return { nodes: [P('No questions were asked yet. Questions you ask in “Ask a Question” are added here with their charts.')] }; const n = []; HIST.forEach(h => { n.push(H3(h.q), P(h.text)); if (h.svg) n.push(CH(h.svg, '')) }); return { nodes: n } },
+                recs(c) { return { nodes: [UL(rrecs(c))] } },
+                conclusion(c) { return { nodes: [P(rconc(c))] } },
+                apxcols(c) { return { nodes: [TB(['Column', 'Type', 'Missing', 'Unique values', 'Example'], D.cols.map(x => { const ex = D.rows.find(r => r[x] != null); return [x, D.T[x], D.miss[x] || 0, new Set(D.rows.map(r => r[x])).size, ex ? rcut(D.T[x] == 'date' ? new Date(ex[x]).toISOString().slice(0, 10) : ex[x], 22) : ''] }))] } },
+                apxdata(c) { const cs = D.cols.slice(0, 8); return { nodes: [P(`First 15 rows${D.cols.length > 8 ? ' of the first 8 columns' : ''}.`), TB(cs, c.rs.slice(0, 15).map(r => cs.map(x => r[x] == null ? '' : rcut(D.T[x] == 'date' ? new Date(r[x]).toISOString().slice(0, 10) : r[x], 20))))] } }
+            };
+            function rtok(t, c) { return String(t || '').replace(/\{dataset\}/g, D.name).replace(/\{rows\}/g, c.rs.length.toLocaleString()).replace(/\{cols\}/g, D.cols.length).replace(/\{date\}/g, new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })).replace(/\{summary\}/g, rsum(c).join(' ')) }
+            function rtext(t) { const out = []; let ul = [], par = []; const fl = () => { if (par.length) { out.push(P(par.join(' '))); par = [] } if (ul.length) { out.push(UL(ul)); ul = [] } }; String(t).split('\n').forEach(l => { const s = l.trim(); if (!s) { fl(); return } const m = s.match(/^[-•*]\s+(.*)$/); if (m) { if (par.length) { out.push(P(par.join(' '))); par = [] } ul.push(m[1]) } else { if (ul.length) { out.push(UL(ul)); ul = [] } par.push(s) } }); fl(); return out.length ? out : [P('')] }
+            function rModel() {
+                const c = rctx(), th = c.th, meta = { title: RS.title || `${c.name} — Analysis Report`, subtitle: RS.subtitle || `${c.rs.length.toLocaleString()} records · ${D.cols.length} columns`, author: RS.author, org: RS.org, date: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }), footer: RS.footer || `InsightFlow · ${c.name}` }, blocks = [], skipped = []; let n = 0;
+                RS.secs.forEach(s => { if (!s.on) return; if (s.type == 'cover') { blocks.push({ type: 'cover' }); return } if (s.type == 'toc') { blocks.push({ type: 'toc', items: [] }); return } let g; try { g = s.type == 'text' ? { nodes: rtext(rtok(s.text, c)) } : RG[s.type](c) } catch (e) { g = { na: 'Could not be built: ' + e.message } } const dt = RDT[s.type], ttl = s.title || (s.type == 'text' ? 'Text section' : typeof dt == 'function' ? dt(c) : dt); if (!g || g.na) { skipped.push([ttl, g ? g.na : 'unavailable', s.id]); return } n++; blocks.push({ type: 'sec', id: s.id, num: n, title: ttl, nodes: g.nodes }) });
+                const items = blocks.filter(b => b.type == 'sec').map(b => `${b.num}. ${b.title}`); blocks.forEach(b => { if (b.type == 'toc') b.items = items }); return { meta, blocks, th, font: RFT[RS.font] || RFT.modern, skipped }
+            }
+            /* ===================== exporters: HTML (preview + file), Markdown, Word ===================== */
+            const rCell = c => c && typeof c == 'object' ? c : { x: c == null ? '' : String(c) };
+            function rCSS(m) {
+                const f = m.font[1], foot = String(m.meta.footer).replace(/["\\]/g, '');
+                return `.rbpaper{--ra:${m.th.accent};--rh:${m.th.head};--rs:${m.th.soft};font-family:${f};color:#1d1d22;background:#fff;line-height:1.55;font-size:15px;-webkit-print-color-adjust:exact;print-color-adjust:exact}.rbpaper *{box-sizing:border-box}.rbcover{min-height:860px;background:var(--rh);color:#fff;padding:80px 64px;display:flex;flex-direction:column;justify-content:center;gap:16px;border-left:16px solid var(--ra);margin-bottom:34px;break-after:page}.rbcover small{letter-spacing:.22em;text-transform:uppercase;color:rgba(255,255,255,.78);font-size:13px}.rbcover h1{font-size:44px;line-height:1.1;margin:0;color:#fff}.rbcover .s{font-size:20px;color:rgba(255,255,255,.88);margin:0}.rbcover .meta{margin-top:40px;font-size:16px;color:rgba(255,255,255,.85);line-height:1.8}.rbsec{margin:0 0 26px}.rbsec h2{font-size:22px;color:var(--rh);border-bottom:3px solid var(--ra);padding-bottom:6px;margin:26px 0 12px;break-after:avoid}.rbn{background:var(--ra);color:#fff;border-radius:6px;padding:1px 9px;margin-right:8px;font-size:18px}.rbpaper h3{font-size:16px;color:var(--rh);margin:18px 0 6px;break-after:avoid}.rbpaper p{margin:0 0 10px}.rbpaper ul{margin:0 0 12px;padding-left:22px}.rbpaper li{margin-bottom:4px}.rbtw{overflow-x:auto}.rbt{width:100%;border-collapse:collapse;margin:10px 0 16px;font-size:13px}.rbt th{background:var(--rh);color:#fff;text-align:left;padding:7px 10px}.rbt td{padding:6px 10px;border-bottom:1px solid #E4E6EC}.rbt tbody tr:nth-child(even) td{background:var(--rs)}.rbt tr{break-inside:avoid}.rbkeep{break-after:avoid;break-inside:avoid}.rbpaper p{orphans:3;widows:3}.rbkv{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:10px;margin:12px 0}.rbkv div{background:var(--rs);border-left:5px solid var(--ra);border-radius:8px;padding:10px 12px;break-inside:avoid}.rbkv small{display:block;color:#5b5f6e;font-size:12px}.rbkv b{font-size:20px;color:var(--rh)}.rbfig{margin:12px 0;break-inside:avoid}.rbfig svg{max-width:100%;height:auto;display:block;margin:0 auto}.rbfig figcaption{font-size:12px;color:#5b5f6e;text-align:center}.rbtoc ul{list-style:none;padding:0}.rbtoc li{padding:6px 0;border-bottom:1px dotted #C9CCD6;font-size:16px}.rbfootnote{margin-top:30px;border-top:1px solid #ddd;padding-top:8px;font-size:12px;color:#777}@page{size:A4;margin:16mm 14mm 18mm;@bottom-center{content:"${foot}  ·  Page " counter(page);font-size:9pt;color:#777}}`
+            }
+            function rHTML(m, preview) {
+                const e = esc, nd = (n, nx) => { switch (n.t) { case 'p': return `<p${nx && ['chart', 'table', 'kv'].includes(nx.t) ? ' class="rbkeep"' : ''}>${e(n.x)}</p>`; case 'ul': return `<ul>${n.x.map(i => `<li>${e(i)}</li>`).join('')}</ul>`; case 'h3': return `<h3>${e(n.x)}</h3>`; case 'kv': return `<div class="rbkv">${n.x.map(k => `<div><small>${e(k[0])}</small><b>${e(k[1])}</b></div>`).join('')}</div>`; case 'table': return `<div class="rbtw"><table class="rbt"><thead><tr>${n.head.map(h => `<th>${e(h)}</th>`).join('')}</tr></thead><tbody>${n.rows.map(r => `<tr>${r.map(c => { c = rCell(c); return `<td${c.bg || c.c || c.b ? ` style="${c.bg ? `background:${c.bg};` : ''}${c.c ? `color:${c.c};` : ''}${c.b ? 'font-weight:700;' : ''}"` : ''}>${e(c.x)}</td>` }).join('')}</tr>`).join('')}</tbody></table></div>`; case 'chart': return `<figure class="rbfig">${n.svg}${n.cap ? `<figcaption>${e(n.cap)}</figcaption>` : ''}</figure>`; default: return '' } };
+                const mt = m.meta; let h = '';
+                m.blocks.forEach(b => { if (b.type == 'cover') h += `<div class="rbcover"><small>${e(mt.org || 'Analysis report')}</small><h1>${e(mt.title)}</h1><p class="s">${e(mt.subtitle)}</p><div class="meta">${mt.author ? `<div>Prepared by ${e(mt.author)}</div>` : ''}<div>${e(mt.date)}</div></div></div>`; else if (b.type == 'toc') h += `<section class="rbsec rbtoc"><h2>Contents</h2><ul>${b.items.map(i => `<li>${e(i)}</li>`).join('')}</ul></section>`; else h += `<section class="rbsec"><h2><span class="rbn">${b.num}</span>${e(b.title)}</h2>${b.nodes.map((n, i) => nd(n, b.nodes[i + 1])).join('')}</section>` });
+                if (preview && m.skipped.length) h += `<div class="rbfootnote rbnoprint" style="color:#a15c00">Not included because this file doesn’t have the data: ${m.skipped.map(s => e(s[0] + ' (' + s[1] + ')')).join('; ')}.</div>`;
+                return h + `<div class="rbfootnote">${e(mt.footer)} · ${e(mt.date)}</div>`
+            }
+            const rFile = m => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(m.meta.title)}</title><style>body{margin:0;background:#EEF0F4;padding:24px}.rbpaper{max-width:860px;margin:0 auto;padding:48px 56px;box-shadow:0 6px 30px rgba(0,0,0,.12)}@media print{body{background:#fff;padding:0}.rbpaper{box-shadow:none;max-width:none;padding:0}}${rCSS(m)}</style></head><body><div class="rbpaper">${rHTML(m, false)}</div></body></html>`;
+            function rMD(m) {
+                const L = [], mt = m.meta, cell = c => String(rCell(c).x).replace(/\|/g, '\\|'), tb = (hd, rows) => { L.push('| ' + hd.map(x => String(x).replace(/\|/g, '\\|')).join(' | ') + ' |', '| ' + hd.map(() => '---').join(' | ') + ' |'); rows.forEach(r => L.push('| ' + r.map(cell).join(' | ') + ' |')); L.push('') };
+                m.blocks.forEach(b => { if (b.type == 'cover') { L.push(`# ${mt.title}`, '', `*${mt.subtitle}*`, ''); if (mt.org) L.push(mt.org + '  '); if (mt.author) L.push('Prepared by ' + mt.author + '  '); L.push(mt.date, '') } else if (b.type == 'toc') { L.push('## Contents', '', ...b.items.map(i => '- ' + i), '') } else { L.push(`## ${b.num}. ${b.title}`, ''); b.nodes.forEach(n => { if (n.t == 'p') L.push(n.x, ''); else if (n.t == 'ul') { n.x.forEach(i => L.push('- ' + i)); L.push('') } else if (n.t == 'h3') L.push(`### ${n.x}`, ''); else if (n.t == 'kv') tb(['Measure', 'Value'], n.x); else if (n.t == 'table') tb(n.head, n.rows); else if (n.t == 'chart') L.push(`*(Chart${n.cap ? ': ' + n.cap : ''} — included in the Word and HTML exports)*`, '') }) } });
+                L.push('---', `${mt.footer} · ${mt.date}`); return L.join('\n')
+            }
+            function rLoadDocx() {
+                if (window.docx) return Promise.resolve(); const urls = ['https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js', 'https://unpkg.com/docx@8.5.0/build/index.umd.js'];
+                const t = i => new Promise((ok, no) => { if (i >= urls.length) return no(new Error('Could not load the Word library. Check your internet connection and try again.')); const s = document.createElement('script'); s.src = urls[i]; s.onload = () => window.docx ? ok() : t(i + 1).then(ok, no); s.onerror = () => t(i + 1).then(ok, no); document.head.appendChild(s) }); return t(0)
+            }
+            function rSvgPng(svg) {
+                return new Promise((ok, no) => {
+                    const vb = (svg.match(/viewBox="([\d.\s-]+)"/) || [])[1]; if (!vb) return no(new Error('chart size')); const [, , W, H] = vb.trim().split(/\s+/).map(Number);
+                    const s = svg.replace(/<svg([^>]*)>/, (m0, a) => '<svg' + a.replace(/\s(width|height)="[^"]*"/g, '').replace(/\sxmlns="[^"]*"/, '').replace(/\sfont-family="[^"]*"/g, '').replace(/\sstyle="[^"]*"/, '') + ` xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" font-family="Arial,sans-serif">`);
+                    const url = URL.createObjectURL(new Blob([s], { type: 'image/svg+xml;charset=utf-8' })), img = new Image();
+                    img.onload = () => { const k = 2, cv = document.createElement('canvas'); cv.width = W * k; cv.height = H * k; const x = cv.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height); x.drawImage(img, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url); cv.toBlob(b => b.arrayBuffer().then(buf => ok({ data: new Uint8Array(buf), w: W, h: H })), 'image/png') };
+                    img.onerror = () => no(new Error('a chart could not be converted')); img.src = url
+                })
+            }
+            async function rDOCX(m) {
+                await rLoadDocx(); const X = window.docx, { Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType, ShadingType, ImageRun, AlignmentType, Footer, PageNumber, PageBreak, BorderStyle } = X, hx = c => c.replace('#', '').toUpperCase(), acc = hx(m.th.accent), head = hx(m.th.head), soft = hx(m.th.soft), font = m.font[0], mt = m.meta, kids = [];
+                const run = (t, o) => new TextRun({ text: String(t), font, ...o }), par = (t, o, po) => new Paragraph({ spacing: { after: 140 }, ...po, children: [run(t, { size: 22, color: '222222', ...o })] }), mar = { top: 60, bottom: 60, left: 100, right: 100 };
+                kids.push(new Paragraph({ spacing: { before: 2600 }, children: [run((mt.org || 'Analysis report').toUpperCase(), { bold: true, size: 22, color: acc, characterSpacing: 60 })] }), new Paragraph({ spacing: { before: 200, after: 200 }, border: { left: { style: BorderStyle.SINGLE, size: 36, color: acc, space: 12 } }, children: [run(mt.title, { bold: true, size: 68, color: head })] }), par(mt.subtitle, { size: 30, color: '555555' }), ...(mt.author ? [par('Prepared by ' + mt.author, { size: 26 }, { spacing: { before: 600, after: 60 } })] : []), par(mt.date, { size: 24, color: '555555' }), new Paragraph({ children: [new PageBreak()] }));
+                const mkTable = (hd, rows) => new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [new TableRow({ tableHeader: true, children: hd.map(h => new TableCell({ shading: { type: ShadingType.CLEAR, fill: head, color: 'auto' }, margins: mar, children: [new Paragraph({ children: [run(h, { bold: true, color: 'FFFFFF', size: 18 })] })] })) }), ...rows.map((r, i) => new TableRow({ cantSplit: true, children: r.map(c => { c = rCell(c); return new TableCell({ shading: { type: ShadingType.CLEAR, fill: c.bg ? hx(c.bg) : (i % 2 ? soft : 'FFFFFF'), color: 'auto' }, margins: mar, children: [new Paragraph({ children: [run(c.x, { size: 18, bold: !!c.b, color: c.c ? hx(c.c) : '222222' })] })] }) }) }))] });
+                for (const b of m.blocks) {
+                    if (b.type == 'cover') continue;
+                    if (b.type == 'toc') { kids.push(new Paragraph({ heading: HeadingLevel.HEADING_1, spacing: { after: 160 }, border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: acc, space: 4 } }, children: [run('Contents', { bold: true, size: 32, color: head })] })); b.items.forEach(i => kids.push(par(i, { size: 24 }, { spacing: { after: 100 } }))); kids.push(new Paragraph({ children: [new PageBreak()] })); continue }
+                    kids.push(new Paragraph({ heading: HeadingLevel.HEADING_1, spacing: { before: 360, after: 160 }, keepNext: true, border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: acc, space: 4 } }, children: [run(`${b.num}. ${b.title}`, { bold: true, size: 32, color: head })] }));
+                    for (let ni = 0; ni < b.nodes.length; ni++) {
+                        const n = b.nodes[ni], nx = b.nodes[ni + 1];
+                        if (n.t == 'p') kids.push(par(n.x, {}, nx && ['chart', 'table', 'kv'].includes(nx.t) ? { keepNext: true } : {}));
+                        else if (n.t == 'h3') kids.push(new Paragraph({ heading: HeadingLevel.HEADING_2, spacing: { before: 200, after: 100 }, keepNext: true, children: [run(n.x, { bold: true, size: 26, color: head })] }));
+                        else if (n.t == 'ul') n.x.forEach(i => kids.push(new Paragraph({ bullet: { level: 0 }, spacing: { after: 60 }, children: [run(i, { size: 22, color: '222222' })] })));
+                        else if (n.t == 'kv') { const w = Math.floor(100 / n.x.length); kids.push(new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows: [new TableRow({ cantSplit: true, children: n.x.map(k => new TableCell({ width: { size: w, type: WidthType.PERCENTAGE }, shading: { type: ShadingType.CLEAR, fill: soft, color: 'auto' }, margins: { top: 100, bottom: 100, left: 140, right: 100 }, borders: { left: { style: BorderStyle.SINGLE, size: 24, color: acc }, top: { style: BorderStyle.NONE }, bottom: { style: BorderStyle.NONE }, right: { style: BorderStyle.SINGLE, size: 12, color: 'FFFFFF' } }, children: [new Paragraph({ children: [run(k[0], { size: 16, color: '666666' })] }), new Paragraph({ children: [run(k[1], { size: 28, bold: true, color: head })] })] })) })] }), new Paragraph({ children: [] })) }
+                        else if (n.t == 'table') { kids.push(mkTable(n.head, n.rows), new Paragraph({ children: [] })) }
+                        else if (n.t == 'chart') { const im = await rSvgPng(n.svg), w = Math.min(620, im.w), h = Math.round(im.h * w / im.w); kids.push(new Paragraph({ alignment: AlignmentType.CENTER, keepNext: !!n.cap, spacing: { before: 100, after: 60 }, children: [new ImageRun({ data: im.data, transformation: { width: w, height: h }, type: 'png' })] })); if (n.cap) kids.push(new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 160 }, children: [run(n.cap, { size: 18, color: '666666', italics: true })] })) }
+                    }
+                }
+                const doc = new Document({ creator: mt.author || 'InsightFlow', title: mt.title, description: 'Generated by InsightFlow', styles: { default: { document: { run: { font, size: 22 } } } }, sections: [{ properties: { page: { margin: { top: 1134, bottom: 1134, left: 1134, right: 1134 } } }, footers: { default: new Footer({ children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [run(mt.footer + '  ·  Page ', { size: 16, color: '777777' }), new TextRun({ children: [PageNumber.CURRENT], size: 16, color: '777777', font })] })] }) }, children: kids }] });
+                return Packer.toBlob(doc)
+            }
+            const rDL = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000) };
+            /* ===================== the Reports page: options, sections list, live paper preview ===================== */
+            const rKey = 'if_rep', rSave = () => { try { const { busy, msg, sig, ...r } = RS; localStorage.setItem(rKey, JSON.stringify(r)) } catch (e) { } };
+            try { const sv = JSON.parse(localStorage.getItem(rKey) || 'null'); if (sv) Object.assign(RS, sv) } catch (e) { }
+            if (!RTPL[RS.tpl]) RS.tpl = 'full'; if (RS.theme != 'custom' && !RTH[RS.theme]) RS.theme = 'classic'; if (!RFT[RS.font]) RS.font = 'modern'; if (!Array.isArray(RS.secs) || !RS.secs.length) RS.secs = rNew(RS.tpl);
+            RS.secs.forEach(s => { if (!s.id) s.id = rid() });
+            const rfile = ext => 'InsightFlow_report_' + D.name.replace(/\.[^.]+$/, '').replace(/[^\w-]+/g, '_') + '.' + ext;
+            const root = document.createElement('div'); root.id = 'rbRoot';
+            const rOpt = (arr, v) => arr.map(([a, b]) => `<option value="${esc(a)}"${a == v ? ' selected' : ''}>${esc(b)}</option>`).join('');
+            root.innerHTML = `<div class="card rbui" id="rbOpts"><div class="rbg"><label class="rbf">Report type<select data-rtpl>${rOpt(Object.entries(RTPL).map(([k, v]) => [k, v[0]]), RS.tpl)}</select></label><label class="rbf">Colour theme<select data-rtheme>${rOpt([...Object.entries(RTH).map(([k, v]) => [k, v[0]]), ['custom', 'Custom colours…']], RS.theme)}</select></label><label class="rbf">Font<select data-rfont>${rOpt(Object.entries(RFT).map(([k, v]) => [k, v[2]]), RS.font)}</select></label><label class="rbf">Report title<input type="text" data-rs="title" placeholder="Automatic"></label><label class="rbf">Subtitle<input type="text" data-rs="subtitle" placeholder="Automatic"></label><label class="rbf">Author<input type="text" data-rs="author" placeholder="Your name"></label><label class="rbf">Organisation / college<input type="text" data-rs="org" placeholder="e.g. MPSPS College"></label><label class="rbf">Footer text<input type="text" data-rs="footer" placeholder="InsightFlow · dataset"></label><label class="rbf">Focus measure<select data-rs="metric"></select></label><label class="rbf">Break down by<select data-rs="by"></select></label></div><div class="rbcc" id="rbCC"><label>Accent colour <input type="color" data-rcc="accent"></label><label>Heading / cover colour <input type="color" data-rcc="head"></label></div><div class="rbrow2"><button class="btn" data-rba="print">🖨 Print / Save as PDF</button><button class="rbb" data-rba="docx">📝 Word (.docx)</button><button class="rbb" data-rba="html">🌐 HTML file</button><button class="rbb" data-rba="md">Ⓜ Markdown</button><button class="rbb" data-rba="reset">Reset</button><span id="rbMsg"></span></div></div><div class="card rbui" id="rbSecs"></div><div class="rbwrap"><div class="rbpaper" id="rbPaper"></div></div><style id="rbCss"></style>`;
+            classic.style.display = 'none'; classic.insertAdjacentElement('beforebegin', root);
+            const rCss = document.createElement('style'); rCss.textContent = `.rbg{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px}.rbf{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:13px;color:var(--mut)}.rbui input[type=text],.rbui select,.rbui textarea{border:1px solid var(--line);border-radius:8px;padding:7px 9px;background:#fff;font-family:inherit;font-size:14px;color:var(--ink);width:100%;box-sizing:border-box}.rbcc{display:none;gap:18px;margin-bottom:12px;font-weight:600;align-items:center;flex-wrap:wrap}.rbcc input{width:46px;height:34px;border:1px solid var(--line);border-radius:8px;padding:2px;background:#fff;cursor:pointer}.rbrow2{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.rbb,.rbui button.rbx{background:#fff;color:var(--pri);border:1px solid var(--line);border-radius:10px;padding:7px 14px;font-weight:600;cursor:pointer;font-family:inherit}#rbMsg{font-size:13px;color:var(--mut)}#rbSecs{margin-bottom:16px}#rbSecs h2{margin:0 0 4px}.rbcols{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px;margin-top:10px}@media(max-width:900px){.rbcols{grid-template-columns:1fr}}.rblist{display:flex;flex-direction:column;gap:6px;max-height:400px;overflow:auto}.rbrow{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:12px;padding:6px 10px;background:#fff;cursor:pointer}.rbrow.on{border-color:var(--pri);box-shadow:0 0 0 2px var(--pri) inset}.rbrow.off{opacity:.55}.rbt1{display:flex;flex-direction:column;flex:1;min-width:0}.rbt1 small{color:var(--mut);font-size:12px}.rbrow button{background:#fff;color:var(--pri);border:1px solid var(--line);border-radius:8px;padding:2px 8px;cursor:pointer}.rbform{display:flex;flex-direction:column;gap:10px}.rbhint{font-size:12px;color:var(--mut)}.rbwrap{background:#E9EAF0;border-radius:16px;padding:24px 14px;overflow-x:auto}.rbpaper{max-width:860px;margin:0 auto;padding:48px 56px;box-shadow:0 8px 34px rgba(0,0,0,.14)}.rbwrap .rbpaper{background:#fff}.rbpaper .rbcover{margin:-48px -56px 34px}@media print{html,body,main,#p-reports,.page{background:#fff!important}#p-reports .head,.rbui,#rep,.rbnoprint{display:none!important}#p-reports{padding:0!important;margin:0!important}.rbwrap{background:none!important;padding:0!important;border-radius:0!important;overflow:visible!important}.rbwrap .rbpaper{box-shadow:none!important;max-width:none!important;padding:0!important;margin:0!important}.rbpaper .rbcover{margin:0 0 20px!important;min-height:250mm!important}}`; document.head.appendChild(rCss);
+            let RM = null;
+            function rSync() {
+                const q = s => root.querySelector(s), set = (s, v) => { const e = q(s); if (e && document.activeElement !== e) e.value = v == null ? '' : v };
+                set('[data-rtpl]', RS.tpl); set('[data-rtheme]', RS.theme); set('[data-rfont]', RS.font);['title', 'subtitle', 'author', 'org', 'footer'].forEach(k => set(`[data-rs="${k}"]`, RS[k]));
+                q('#rbCC').style.display = RS.theme == 'custom' ? 'flex' : 'none'; set('[data-rcc="accent"]', RS.cc.accent); set('[data-rcc="head"]', RS.cc.head);
+                if (RS.sig != D.name + '|' + D.cols.join(',')) { RS.sig = D.name + '|' + D.cols.join(','); const N = cols('numeric'), C = cols('categorical'); q('[data-rs="metric"]').innerHTML = rOpt([['', 'Automatic'], ...N.map(c => [c, c])], RS.metric); q('[data-rs="by"]').innerHTML = rOpt([['', 'Automatic'], ...C.map(c => [c, c])], RS.by) }
+                const mm = q('#rbMsg'); if (mm) mm.textContent = RS.msg || ''
+            }
+            function rSecsRender() {
+                const box = root.querySelector('#rbSecs'), dtt = (s) => { const d = RDT[s.type]; return s.title || (s.type == 'text' ? 'Text section' : typeof d == 'function' ? d(rctx()) : d) }, skip = new Set((RM ? RM.skipped : []).map(x => x[2])), sel = RS.secs.find(s => s.id == RS.sel);
+                let C0 = null; try { C0 = rctx() } catch (e) { }
+                const label = s => s.title || (s.type == 'text' ? 'Text section' : typeof RDT[s.type] == 'function' ? RDT[s.type](C0) : RDT[s.type] || RTY[s.type]);
+                const list = RS.secs.map(s => `<div class="rbrow${s.id == RS.sel ? ' on' : ''}${s.on ? '' : ' off'}" data-rsel="${s.id}"><input type="checkbox" data-rinc="${s.id}"${s.on ? ' checked' : ''} title="Include in the report"><span class="rbt1"><b>${esc(s.type == 'cover' ? 'Cover page' : s.type == 'toc' ? 'Table of contents' : label(s))}</b><small>${esc(RTY[s.type])}${s.on && skip.has(s.id) ? ' · skipped: this file lacks the needed data' : ''}</small></span><button data-rba="up" data-id="${s.id}" title="Move up">↑</button><button data-rba="down" data-id="${s.id}" title="Move down">↓</button>${s.type == 'text' ? `<button data-rba="del" data-id="${s.id}" title="Delete">🗑</button>` : ''}</div>`).join('');
+                let form = '<div class="rbhint">Tick the sections you want, reorder them with ↑ ↓, and click a section to rename it. Add your own text with the button below.</div>';
+                if (sel && !['cover', 'toc'].includes(sel.type)) form = `<div class="rbform"><label class="rbf">Section title<input type="text" data-rf="title" value="${esc(sel.title || '')}" placeholder="${esc(sel.type == 'text' ? 'Text section' : label({ type: sel.type, title: '' }))}"></label>${sel.type == 'text' ? `<label class="rbf">Text<textarea data-rf="text" rows="8">${esc(sel.text || '')}</textarea></label><div class="rbhint">Leave a blank line between paragraphs. Start a line with - for bullets. You can use {dataset}, {rows}, {cols}, {date} and {summary}.</div>` : ''}</div>`;
+                box.innerHTML = `<h2>Sections <small style="font-weight:400;color:var(--mut)">(${RS.secs.filter(s => s.on).length} of ${RS.secs.length} included)</small></h2><div class="rbcols"><div><div class="rblist">${list}</div><button class="rbb" data-rba="addtext" style="margin-top:10px">+ Add a text section</button></div>${form}</div>`
+            }
+            function rPaper() {
+                const pap = root.querySelector('#rbPaper'); let m; try { m = rModel() } catch (e) { pap.innerHTML = `<p>Could not build the report: ${esc(e.message)}</p>`; return }
+                RM = m; root.querySelector('#rbCss').textContent = rCSS(m); pap.innerHTML = rHTML(m, true)
+            }
+            function rRender(opt) { if (!D || !$('#p-reports').classList.contains('on')) return; rSync(); rPaper(); if (!(opt && opt.keep)) rSecsRender() }
+            async function rAct(a, id) {
+                const mv = d => { const i = RS.secs.findIndex(s => s.id == id), j = i + d; if (i < 0 || j < 0 || j >= RS.secs.length) return;[RS.secs[i], RS.secs[j]] = [RS.secs[j], RS.secs[i]]; rSave(); rRender() };
+                if (a == 'up') return mv(-1); if (a == 'down') return mv(1);
+                if (a == 'del') { RS.secs = RS.secs.filter(s => s.id != id); if (RS.sel == id) RS.sel = null; rSave(); return rRender() }
+                if (a == 'addtext') { const s = { id: rid(), type: 'text', on: true, title: 'My section', text: 'Write your own text here.\n\n- You can add bullet points\n- Like this' }; RS.secs.push(s); RS.sel = s.id; rSave(); return rRender() }
+                if (a == 'reset') { Object.assign(RS, { tpl: 'full', theme: 'classic', font: 'modern', title: '', subtitle: '', author: '', org: '', footer: '', metric: '', by: '', sel: null, secs: rNew('full') }); RS.sig = ''; rSave(); return rRender() }
+                if (a == 'print') { rRender(); return window.print() }
+                const m = rModel(); RM = m;
+                try {
+                    if (a == 'html') { rDL(new Blob([rFile(m)], { type: 'text/html' }), rfile('html')); RS.msg = 'HTML file downloaded.' }
+                    else if (a == 'md') { rDL(new Blob([rMD(m)], { type: 'text/markdown' }), rfile('md')); RS.msg = 'Markdown file downloaded.' }
+                    else if (a == 'docx') { RS.msg = 'Building the Word document…'; rSync(); const blob = await rDOCX(m); rDL(blob, rfile('docx')); RS.msg = 'Word document downloaded.' }
+                } catch (e) { RS.msg = 'Could not create the file: ' + e.message } rSync()
+            }
+            document.addEventListener('click', e => {
+                if (e.target.closest('[data-go="reports"]')) { rRender(); return }
+                const a = e.target.closest('[data-rba]'); if (a && root.contains(a)) { rAct(a.dataset.rba, a.dataset.id); return }
+                const r = e.target.closest('[data-rsel]'); if (r && root.contains(r) && !e.target.closest('input,button')) { RS.sel = r.dataset.rsel; rSave(); rRender() }
+            });
+            document.addEventListener('change', e => {
+                const d = e.target.dataset || {}; if (!root.contains(e.target)) return;
+                if (d.rtpl != null) { RS.tpl = e.target.value; RS.secs = rNew(RS.tpl); RS.sel = null; rSave(); return rRender() }
+                if (d.rtheme != null) { RS.theme = e.target.value; rSave(); return rRender({ keep: 1 }) }
+                if (d.rfont != null) { RS.font = e.target.value; rSave(); return rRender({ keep: 1 }) }
+                if (d.rs) { RS[d.rs] = e.target.value; rSave(); return rRender({ keep: d.rs != 'metric' && d.rs != 'by' }) }
+                if (d.rcc) { RS.cc[d.rcc] = e.target.value; RS.theme = 'custom'; rSave(); return rRender({ keep: 1 }) }
+                if (d.rinc) { const s = RS.secs.find(x => x.id == d.rinc); if (s) { s.on = e.target.checked; rSave(); rRender() } return }
+                if (d.rf) { const s = RS.secs.find(x => x.id == RS.sel); if (s) { s[d.rf] = e.target.value; rSave(); rRender({ keep: 1 }) } }
+            });
+            document.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.rcc && root.contains(e.target)) { RS.cc[e.target.dataset.rcc] = e.target.value; RS.theme = 'custom'; rSave(); clearTimeout(window.__rbT); window.__rbT = setTimeout(() => rRender({ keep: 1 }), 150) } });
+            { const prevFO = fillOther; fillOther = function () { prevFO(); rRender({ keep: 1 }) } }
+        })();
+    </script>
+
 </body>
 
 </html>
